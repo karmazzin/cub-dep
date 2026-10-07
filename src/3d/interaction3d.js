@@ -70,6 +70,15 @@
 
   const LETTER_BLOCK_IDS = Object.keys(Game.blocks.LETTER_BLOCKS || {}).map(Number).filter((id) => Number.isFinite(id));
   const CREATIVE_BLOCK_ITEMS = [
+    BLOCK.GLOW_BERRIES,
+    BLOCK.CAVE_VINE,
+    BLOCK.WHITE_MUSHROOM_STEM,
+    BLOCK.WHITE_MUSHROOM_CAP,
+    BLOCK.FLY_AGARIC_STEM,
+    BLOCK.FLY_AGARIC_CAP,
+    BLOCK.GLOW_MUSHROOM_STEM,
+    BLOCK.GLOW_MUSHROOM_CAP,
+    BLOCK.SMALL_GLOW_MUSHROOM,
     BLOCK.DIRT,
     BLOCK.RED_EARTH,
     BLOCK.STONE,
@@ -133,6 +142,10 @@
   const HOTBAR_BLOCKS = DEFAULT_HOTBAR_ITEMS;
 
   const BLOCK_LABELS = {
+    [BLOCK.TORCH]: 'Факел',
+    [BLOCK.LANTERN]: 'Фонарь',
+    [BLOCK.GLOW_BERRIES]: 'Светящиеся ягоды',
+    [BLOCK.CAVE_VINE]: 'Пещерная лиана',
     [BLOCK.DIRT]: 'Земля',
     [BLOCK.RED_EARTH]: 'Каменистая земля',
     [BLOCK.SCORCHED_DIRT]: 'Обгоревшая земля',
@@ -325,7 +338,10 @@
   }
 
   function isRaycastTargetBlock(id) {
-    return isSolidBlock3D(id) || id === BLOCK.DRY_BUSH;
+    return isSolidBlock3D(id) || id === BLOCK.DRY_BUSH
+      || id === BLOCK.TORCH || id === BLOCK.LANTERN
+      || id === BLOCK.GLOW_BERRIES || id === BLOCK.CAVE_VINE
+      || id === BLOCK.SMALL_WHITE_MUSHROOM || id === BLOCK.SMALL_FLY_AGARIC || id === BLOCK.SMALL_GLOW_MUSHROOM;
   }
 
   function raycastBlock(state, includePreviewFluids = false) {
@@ -1785,7 +1801,7 @@
     return id === BLOCK.AIR || id === BLOCK.WATER || id === BLOCK.HOT_WATER || id === BLOCK.LAVA || id === BLOCK.VOLCANIC_LAVA;
   }
 
-  function placeBlockAt(state, blockId, placedBlockId, stack, survival, x, y, z) {
+  function placeBlockAt(state, blockId, placedBlockId, stack, survival, x, y, z, normal = null) {
     placeBlockAt.lastBlockedByUnloadedChunk = false;
     if (!inBounds3D(state.world, x, y, z)) return false;
     if (!isBlockChunkLoaded3D || !isBlockChunkLoaded3D(state.world, x, y, z)) {
@@ -1921,7 +1937,7 @@
     for (const cell of cells) {
       if (placed >= available) break;
       if (selectedBlockIsSolid && inBounds3D(state.world, cell.x, cell.y, cell.z) && blockOverlapsPlayer(state, cell.x, cell.y, cell.z)) blockedByPlayer = true;
-      if (placeBlockAt(state, blockId, placedBlockId, stack, survival, cell.x, cell.y, cell.z)) placed += 1;
+      if (placeBlockAt(state, blockId, placedBlockId, stack, survival, cell.x, cell.y, cell.z, hit.normal)) placed += 1;
       if (placeBlockAt.lastBlockedByUnloadedChunk) blockedByUnloadedChunk = true;
     }
     if (placed > 0) {

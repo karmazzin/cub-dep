@@ -421,7 +421,9 @@
     const player = state.player || {};
     const generation = Game.generation3d;
     if (!generation || !generation.getBiomeAt3D) return '...';
-    const biome = generation.getBiomeAt3D(state, player.x || 0, player.z || 0);
+    const biome = generation.getPlayerBiome3D
+      ? generation.getPlayerBiome3D(state)
+      : generation.getBiomeAt3D(state, player.x || 0, player.z || 0);
     const labels = generation.BIOME_LABELS || {};
     return labels[biome] || biome || '...';
   }

@@ -484,6 +484,8 @@
     beach: 'Пляж',
     geysers: 'Долина гейзеров',
     deep_cavern: 'Подземное измерение',
+    caves: 'Пещеры',
+    ...(Game.underground3d ? Game.underground3d.BIOME_LABELS : {}),
   };
 
   function surfaceSourceCell(state, x, z) {
@@ -494,9 +496,45 @@
 
   function getBiomeAt3D(state, x, z) {
     if (!state || !state.worldMeta) return 'plains';
-    if (state.worldMeta.currentDimension === 'underground') return 'deep_cavern';
+    if (state.worldMeta.currentDimension === 'underground') return Game.underground3d ? Game.underground3d.biomeAt(worldSeed(state), x, z) : 'deep_cavern';
     const source = surfaceSourceCell(state, x, z);
     return biomeAt(worldSeed(state), source.x, source.z);
+  }
+
+  const playerBiomeCache = new WeakMap();
+
+  function getPlayerBiome3D(state) {
+    if (!state || !state.player || !state.world) return getBiomeAt3D(state, 0, 0);
+    const player = state.player, world = state.world;
+    const x = Math.floor(player.x), z = Math.floor(player.z);
+    const eye = Math.floor(player.y + Game.constants3d.EYE_HEIGHT * (player.scale || 1));
+    const dimension = state.worldMeta && state.worldMeta.currentDimension;
+    const key = `${x},${eye},${z},${dimension},${world.lightRevision || 0},${world.chunks.size}`;
+    const cached = playerBiomeCache.get(state);
+    if (cached && cached.world === world && cached.key === key) return cached.biome;
+    let biome = getBiomeAt3D(state, x, z);
+    if (dimension !== 'underground') {
+      const source = surfaceSourceCell(state, x, z);
+      const ground = terrainHeight(worldSeed(state), source.x, source.z);
+      if (eye <= ground - 2) {
+        // Loaded stone above the player marks a cave; surface maps stay unchanged.
+        for (let y = Math.max(0, eye + 1); y <= Math.min(world.h - 1, ground); y += 1) {
+          if (!Game.world3d.isBlockChunkLoaded3D(world,x,y,z)) continue;
+          const id = Game.world3d.getStoredBlock3D(state,x,y,z);
+          if (id === BLOCK.STONE || id === BLOCK.DEEPSTONE || id === BLOCK.BLACKSTONE || id === BLOCK.ASH_STONE) {
+            biome = 'caves';
+            break;
+          }
+        }
+      }
+    }
+    playerBiomeCache.set(state, { world, key, biome });
+    return biome;
+  }
+
+  function getUndergroundStructures3D(state) {
+    if (!state || !state.world || !Game.underground3d || currentDimension(state) !== 'underground') return [];
+    return Game.underground3d.getStructures(worldSeed(state), state.world);
   }
 
   function getVolcanoAt3D(state, x, z) {
@@ -2385,6 +2423,9 @@
     if (x <= 0 || z <= 0 || x >= world.w - 1 || z >= world.d - 1) return BLOCK.BEDROCK;
     const portal = undergroundPortalBlockAt(seed, x, y, z, worldMeta);
     if (portal !== null) return portal;
+    if (Game.underground3d) return Game.underground3d.blockAt(seed, x, y, z, world, BLOCK);
+    // Legacy VM fixtures omit optional scripts; real pages must load the shared sampler.
+    if (typeof document !== 'undefined') throw new Error('underground3d.js must be loaded before generation3d.js');
     const floor = 8 + Math.floor(smoothNoise(seed + 4101, x / 55, z / 55) * 7);
     const ceiling = 86 + Math.floor(smoothNoise(seed + 4103, x / 70, z / 70) * 22);
     if (y <= floor) return y === floor && smoothNoise(seed + 4105, x / 13, z / 13) > 0.72 ? BLOCK.DEEPSTONE : BLOCK.STONE;
@@ -2485,6 +2526,43 @@
       }
     }
     return Math.min(world.h + 4, terrainHeight(seed, sx, sz) + 2);
+  }
+
+  function getMapTeleportPoint3D(state, x, z) {
+    const world = state && state.world;
+    if (!world) return null;
+    const sx = Math.max(1, Math.min(world.w - 2, Math.floor(x)));
+    const sz = Math.max(1, Math.min(world.d - 2, Math.floor(z)));
+    if (currentDimension(state) !== 'underground') return { x: sx + 0.5, y: getSurfaceSpawnY3D(state, sx, sz), z: sz + 0.5 };
+    const seed = worldSeed(state);
+    const scale = state.player && Number.isFinite(state.player.scale) ? Math.max(0.25, state.player.scale) : 1;
+    const clearance = Math.ceil(1.78 * scale + 0.05);
+    const read = (bx, by, bz) => Game.world3d.isBlockChunkLoaded3D(world, bx, by, bz)
+      ? getBlock3D(state, bx, by, bz)
+      : terrainBlockAt(seed, bx, by, bz, world);
+    const water = (id) => id === BLOCK.WATER || id === BLOCK.HOT_WATER;
+    const passable = (id) => !Game.world3d.isSolidBlock3D(id) && !water(id) && id !== BLOCK.LAVA && id !== BLOCK.VOLCANIC_LAVA;
+    let waterLanding = null;
+    for (let radius = 0; radius <= 12; radius++) {
+      for (let dz = -radius; dz <= radius; dz++) for (let dx = -radius; dx <= radius; dx++) {
+        if (Math.max(Math.abs(dx), Math.abs(dz)) !== radius) continue;
+        const bx = sx + dx, bz = sz + dz;
+        if (bx < 1 || bz < 1 || bx >= world.w - 1 || bz >= world.d - 1) continue;
+        for (let y = 1; y < world.h - clearance - 1; y++) {
+          const support = read(bx, y, bz);
+          if (!Game.world3d.isSolidBlock3D(support) && !water(support)) continue;
+          let free = true;
+          for (let h = 1; h <= clearance; h++) {
+            if (!passable(read(bx, y + h, bz))) { free = false; break; }
+          }
+          if (!free) continue;
+          const point = { x: bx + 0.5, y: y + 1.05, z: bz + 0.5 };
+          if (!water(support)) return point;
+          if (!waterLanding) waterLanding = point;
+        }
+      }
+    }
+    return waterLanding;
   }
 
   function normalizeSpawnBiome(value) {
@@ -5180,6 +5258,8 @@
     saveAllModifiedChunks3D,
     saveModifiedChunks3D,
     getBiomeAt3D,
+    getPlayerBiome3D,
+    getUndergroundStructures3D,
     getVolcanoAt3D,
     isVolcanoVentCell3D,
     updateVolcanoes3D,
@@ -5196,6 +5276,7 @@
     getTreasuries3D,
     ensureTreasuriesAroundPlayer3D,
     getSurfaceSpawnY3D,
+    getMapTeleportPoint3D,
     createBearDenAt3D,
     getBearDens3D,
     createBlasterMinerHouseAt3D,

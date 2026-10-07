@@ -49,7 +49,9 @@ assert(plain.world.chunkLoading.queue.some(job => (job.cx - 2) ** 2 + (job.cz - 
 context.THREE = context.window.THREE = require('../vendor/three.min.js');
 Game.ui3d = { drawUI3D() {} };
 load('src/3d/renderer3d.js', `Game.optimizationTest = {
-  updateChunkVisibility, drawBlockIcon, applyShaderProfile,
+  updateChunkVisibility, drawBlockIcon, applyShaderProfile, applyVolcanicAtmosphere,
+  applyTimeOfDay: typeof applyTimeOfDay === 'function' ? applyTimeOfDay : null,
+  setSkyFixture: dome => { skyDome = dome; },
   setProfileFixture: (r, s, l, h) => { renderer = r; scene = s; light = l; hemiLight = h; },
   setIcons: value => { optimizeIcons = value; },
   setDistantCache: value => { distantImages = value; visibilityCache = null; },
@@ -126,7 +128,7 @@ key('keydown');
 assert(!input.consumeActions().optimizationTogglePressed);
 console.log('optimization: solid fluids, near loading, visibility and icon caches, keyboard passed');
 
-// Toggling mobile optimization must update shadows even when the shader profile is cached.
+// Dynamic shadows stay disabled regardless of mobile optimization or shader profile.
 const THREE = context.window.THREE;
 const profileRenderer = { shadowMap: {}, setClearColor() {} };
 const profileLight = new THREE.DirectionalLight();
@@ -136,7 +138,7 @@ context.window.matchMedia = () => ({ matches: true });
 state.worldMeta.shadersEnabled = true;
 state.worldMeta.superOptimization = false;
 api.applyShaderProfile(state);
-assert(profileRenderer.shadowMap.enabled);
+assert(!profileRenderer.shadowMap.enabled);
 state.worldMeta.superOptimization = true;
 api.applyShaderProfile(state);
 assert(!profileRenderer.shadowMap.enabled);
@@ -144,6 +146,32 @@ assert(!profileLight.castShadow);
 assert(Game.loadingTest.syncTerrainBudgetMs(state) <= 2, 'actual terrain scheduler must use the mobile budget');
 state.worldMeta.superOptimization = false;
 api.applyShaderProfile(state);
-assert(profileRenderer.shadowMap.enabled, 'turning optimization off must restore shader shadows');
-assert(profileLight.castShadow);
-console.log('mobile shadow toggles and terrain scheduler passed');
+assert(!profileRenderer.shadowMap.enabled, 'turning optimization off cannot restore removed shadows');
+assert(!profileLight.castShadow);
+console.log('removed shadows stay disabled; mobile terrain scheduler passed');
+
+assert.equal(typeof api.applyTimeOfDay, 'function', 'time of day must preserve existing atmosphere colors');
+const atmosphereScene = new THREE.Scene();
+atmosphereScene.fog = new THREE.Fog(0x9bd4f0, 1, 10);
+const dome = {material: {color:new THREE.Color(0xffffff)}};
+api.setSkyFixture(dome);
+api.setProfileFixture(profileRenderer, atmosphereScene, profileLight, new THREE.HemisphereLight());
+state.worldMeta.dayTime = 0;
+Game.generation3d.getVolcanicSkyInfluence3D = () => 1;
+api.applyVolcanicAtmosphere(state);
+const eruptionDome = dome.material.color.getHex();
+api.applyTimeOfDay(state);
+assert.equal(dome.material.color.getHex(), eruptionDome, 'daytime must retain eruption tint');
+state.worldMeta.dayTime = 630;
+api.applyVolcanicAtmosphere(state);
+api.applyTimeOfDay(state);
+const eruptionSunset = atmosphereScene.background.getHex();
+Game.generation3d.getVolcanicSkyInfluence3D = () => 0;
+api.applyVolcanicAtmosphere(state);
+api.applyTimeOfDay(state);
+assert.notEqual(atmosphereScene.background.getHex(), eruptionSunset, 'sunset must retain volcanic influence');
+state.worldMeta.currentDimension = 'underground';
+api.applyTimeOfDay(state);
+assert.equal(atmosphereScene.background.getHex(), 0x161620);
+assert(!dome.visible);
+console.log('day cycle preserves eruption atmosphere and underground sky passed');

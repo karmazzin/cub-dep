@@ -522,7 +522,28 @@
     const kind = blockKind(id);
     const letter = Game.blocks.LETTER_BLOCKS && Game.blocks.LETTER_BLOCKS[id];
 
-    if (id === BLOCK.STRANGE_PORTAL_STONE || id === BLOCK.STRANGE_PORTAL_CORE || id === BLOCK.STRANGE_PORTAL_RUNE || id === BLOCK.ACTIVE_STRANGE_PORTAL) {
+    if (id === BLOCK.TORCH || id === BLOCK.LANTERN) {
+      ctx.fillStyle = id === BLOCK.TORCH ? '#76502c' : '#62605b';
+      ctx.fillRect(x, y, size, size);
+      ctx.fillStyle = '#ffad37';
+      ctx.fillRect(x + size * 0.15, y + size * 0.12, size * 0.7, size * (id === BLOCK.TORCH ? 0.3 : 0.65));
+      ctx.fillStyle = '#fff2a0';
+      ctx.fillRect(x + size * 0.32, y + size * 0.16, size * 0.36, size * 0.25);
+      if (id === BLOCK.LANTERN) {
+        ctx.fillStyle = '#454744';
+        ctx.fillRect(x + size * 0.18, y, size * 0.1, size);
+        ctx.fillRect(x + size * 0.72, y, size * 0.1, size);
+      }
+    } else if (id === BLOCK.GLOW_BERRIES || id === BLOCK.CAVE_VINE) {
+      ctx.fillStyle = '#315b2a'; ctx.fillRect(x,y,size,size);
+      ctx.fillStyle = '#79a844';
+      for(let n=0;n<6;n++) ctx.fillRect(x+(n%2)*size*0.45,y+n*size/6,size*0.55,size*0.14);
+      if(id === BLOCK.GLOW_BERRIES) {
+        ctx.fillStyle = '#ffd17a';
+        ctx.fillRect(x+size*0.2,y+size*0.2,size*0.25,size*0.3);
+        ctx.fillRect(x+size*0.55,y+size*0.65,size*0.25,size*0.25);
+      }
+    } else if (id === BLOCK.STRANGE_PORTAL_STONE || id === BLOCK.STRANGE_PORTAL_CORE || id === BLOCK.STRANGE_PORTAL_RUNE || id === BLOCK.ACTIVE_STRANGE_PORTAL) {
       drawStrangePortalTile(ctx, rng, id, x, y, size);
     } else if (id === BLOCK.TNT_TABLE) {
       drawTntTableTile(ctx, rng, x, y, size);
@@ -896,7 +917,7 @@
     const id = getBlock3D(state, x, y, z);
     if (mode === 'water') return id !== BLOCK.WATER && id !== BLOCK.HOT_WATER;
     if (mode === 'lava') return id !== BLOCK.LAVA && id !== BLOCK.VOLCANIC_LAVA;
-    return id === BLOCK.AIR || id === BLOCK.WATER || id === BLOCK.HOT_WATER || id === BLOCK.LAVA || id === BLOCK.VOLCANIC_LAVA;
+    return !isSolidBlock3D(id);
   }
 
   function isFluidMode(mode) {
@@ -925,6 +946,16 @@
   }
 
   function pushBlockPosition(positions, id, state, x, y, z, corner) {
+    if (id === BLOCK.TORCH || id === BLOCK.LANTERN || id === BLOCK.GLOW_BERRIES || id === BLOCK.CAVE_VINE) {
+      const mount = state.world.blockData && state.world.blockData[`${x},${y},${z}`];
+      const n = mount && mount.type === 'lightMount' ? mount.normal : { x:0,y:1,z:0 };
+      const half = id === BLOCK.TORCH ? 0.09 : id === BLOCK.LANTERN ? 0.26 : 0.16;
+      const height = id === BLOCK.TORCH ? 0.75 : id === BLOCK.LANTERN ? 0.65 : 1;
+      const up = n.y < 0 ? 1-height : 0;
+      const ox = n.x ? -n.x*(0.5-half) : 0, oz = n.z ? -n.z*(0.5-half) : 0;
+      positions.push(x+0.5+ox+(corner[0]*2-1)*half, y+up+corner[1]*height, z+0.5+oz+(corner[2]*2-1)*half);
+      return;
+    }
     const height = (id === BLOCK.WATER || id === BLOCK.HOT_WATER || id === BLOCK.LAVA || id === BLOCK.VOLCANIC_LAVA) && corner[1] === 1 ? getFluidSurfaceHeight(state, id, x, y, z) : corner[1];
     positions.push(x + corner[0], y + height, z + corner[2]);
   }
@@ -1087,7 +1118,6 @@
     const colors = [];
     const uvs = [];
     const leafWind = [];
-    const waterSun = [];
     const indices = [];
     const world = state.world;
     const range = bounds || { minX: 0, minY: 0, minZ: 0, maxX: world.w, maxY: world.h, maxZ: world.d };
@@ -1110,14 +1140,12 @@
             const base = positions.length / 3;
             const color = faceShade(face.shade);
             const leaf = !fluidMode && isLeafBlock(id) ? 1 : 0;
-            const sun = mode === 'water' ? waterOpenToSky(state, x, y, z) : 1;
             for (const corner of face.corners) {
               if (fluidMode) pushFluidBlockPosition(positions, x, y, z, corner, fluidRange);
               else pushBlockPosition(positions, id, state, x, y, z, corner);
               normals.push(face.dir[0], face.dir[1], face.dir[2]);
               colors.push(color.r, color.g, color.b);
               leafWind.push(leaf);
-              waterSun.push(sun);
             }
             if (fluidMode) pushWaterUv(uvs, face, x, y, z);
             else pushTileUv(uvs, getRenderedBlockId(state, id, x, y, z), face, x, y, z);
@@ -1133,7 +1161,6 @@
     geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
     geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
     geometry.setAttribute('leafWind', new THREE.Float32BufferAttribute(leafWind, 1));
-    geometry.setAttribute('waterSun', new THREE.Float32BufferAttribute(waterSun, 1));
     geometry.setIndex(indices);
     if (positions.length > 0) geometry.computeBoundingSphere();
     return geometry;
@@ -1351,9 +1378,7 @@
   }
 
   function makeMat(color, lit = true) {
-    return lit
-      ? new THREE.MeshLambertMaterial({ color })
-      : new THREE.MeshBasicMaterial({ color });
+    return new THREE.MeshBasicMaterial({ color });
   }
 
   function addBox(parent, color, size, pos, lit = true) {
@@ -1596,7 +1621,7 @@
       solidMaterial = new THREE.MeshBasicMaterial({ map: createTextureAtlas(), vertexColors: true, side: THREE.DoubleSide });
     }
     if (!shaderSolidMaterial) {
-      shaderSolidMaterial = new THREE.MeshLambertMaterial({ map: createTextureAtlas(), vertexColors: true, side: THREE.DoubleSide });
+      shaderSolidMaterial = new THREE.MeshBasicMaterial({ map: createTextureAtlas(), vertexColors: true, side: THREE.DoubleSide });
       shaderSolidUniforms = { time: { value: 0 } };
       shaderSolidMaterial.onBeforeCompile = (shader) => {
         shader.uniforms.leafTime = shaderSolidUniforms.time;
@@ -1626,36 +1651,14 @@
       });
     }
     if (!shaderWaterMaterial) {
-      shaderWaterMaterial = new THREE.MeshPhongMaterial({
+      shaderWaterMaterial = new THREE.MeshBasicMaterial({
         map: createWaterTexture(),
         color: 0x4bb2e6,
-        specular: 0xfff2b2,
-        shininess: 82,
         side: THREE.FrontSide,
         transparent: true,
         opacity: 0.68,
         depthWrite: false,
       });
-      shaderWaterMaterial.onBeforeCompile = (shader) => {
-        shader.vertexShader = shader.vertexShader
-          .replace('#include <common>', '#include <common>\nattribute float waterSun;\nvarying float vWaterSun;')
-          .replace('#include <begin_vertex>', '#include <begin_vertex>\nvWaterSun = waterSun;');
-        shader.fragmentShader = shader.fragmentShader
-          .replace('#include <common>', '#include <common>\nvarying float vWaterSun;')
-          .replace('#include <lights_fragment_end>', `
-            #include <lights_fragment_end>
-            float sunAccess = clamp(vWaterSun, 0.0, 1.0);
-            reflectedLight.directSpecular *= sunAccess;
-            reflectedLight.indirectSpecular *= mix(0.05, 1.0, sunAccess);
-            reflectedLight.directDiffuse *= mix(0.54, 1.0, sunAccess);
-            reflectedLight.indirectDiffuse *= mix(0.62, 1.0, sunAccess);
-          `)
-          .replace('#include <output_fragment>', `
-            float sunAccessOut = clamp(vWaterSun, 0.0, 1.0);
-            outgoingLight = mix(outgoingLight * vec3(0.34, 0.48, 0.58), outgoingLight, sunAccessOut);
-            #include <output_fragment>
-          `);
-      };
     }
     if (!lavaMaterial) {
       lavaMaterial = new THREE.MeshBasicMaterial({
@@ -1712,6 +1715,25 @@
     if (skyDome && skyDome.material && skyDome.material.color) skyDome.material.color.setHex(mixHexColor(0xffffff, ERUPTION_SKY_COLOR, influence));
   }
 
+  function applyTimeOfDay(state) {
+    // Blend into the existing volcanic colors without changing terrain lighting.
+    const t = state.worldMeta.dayTime || 0;
+    const day = t < 600 ? 1 : t < 660 ? 1 - (t - 600) / 60 : t < 960 ? 0 : (t - 960) / 60;
+    const underground = state.worldMeta.currentDimension === 'underground';
+    const shaders = shaderMode(state);
+    if (underground || day < 1) {
+      const sky = underground ? 0x161620 : mixHexColor(0x080e20, scene.background.getHex(), day);
+      const fog = underground ? 0x161620 : mixHexColor(0x080e20, scene.fog.color.getHex(), day);
+      scene.background.setHex(sky);
+      scene.fog.color.setHex(fog);
+      renderer.setClearColor(sky, 1);
+    }
+    if (skyDome) { skyDome.visible = shaders && !underground && day > 0; skyDome.material.color.multiplyScalar(day); }
+    if (sunMesh) sunMesh.visible = shaders && !underground && day > 0;
+    if (sunGlowMesh) sunGlowMesh.visible = shaders && !underground && day > 0;
+    if (skyGroup) skyGroup.visible = !underground && day > 0;
+  }
+
   function materialForMode(state, mode) {
     const shaders = shaderMode(state);
     if (mode === 'water') return shaders ? shaderWaterMaterial : waterMaterial;
@@ -1722,7 +1744,7 @@
   function applyShaderProfile(state) {
     if (!renderer || !scene || !light || !hemiLight) return;
     const enabled = shaderMode(state);
-    const shadows = enabled && !(Game.performance3d && Game.performance3d.isMobileOptimization3D(state));
+    const shadows = false;
     renderer.shadowMap.enabled = shadows;
     light.castShadow = shadows;
     if (shaderProfileEnabled === enabled) return;
@@ -3754,7 +3776,7 @@
     }
     updateCracks(state);
     if (!optimizeIcons) updateFluidTextureAnimation();
-    updateSkyLayer(player);
+    if (state.worldMeta.currentDimension !== 'underground') updateSkyLayer(player);
     updateSteamParticles(state);
     updateLavaEmbers(state);
     updateExplosionMushrooms(state);
@@ -3778,6 +3800,7 @@
     }
     updateDistantImages(state);
     updateChunkVisibility(state);
+    applyTimeOfDay(state);
     renderer.render(scene, camera);
     drawUI3D(overlayCtx, overlayCanvas, state);
   }

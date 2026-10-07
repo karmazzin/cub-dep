@@ -44,6 +44,8 @@
     function build(column) {
       const batches = new Map();
       const point = new THREE.Vector3();
+      const direction = new THREE.Vector3();
+      const normalMatrix = new THREE.Matrix3();
       for (const source of column.meshes) {
         const geometry = source.geometry;
         const position = geometry.getAttribute('position');
@@ -51,19 +53,34 @@
         // Terrain meshes use a single material and world-space geometry.
         let batch = batches.get(source.material);
         if (!batch) {
-          batch = { positions: [], uvs: [], colors: [], indices: [] };
+          batch = { positions: [], normals: [], uvs: [], colors: [], sky: [], emission: [], indices: [] };
           batches.set(source.material, batch);
         }
         source.updateMatrixWorld(true);
         const offset = batch.positions.length / 3;
         const uv = geometry.getAttribute('uv');
         const color = geometry.getAttribute('color');
+        const sky = geometry.getAttribute('cdSky');
+        const emission = geometry.getAttribute('cdEmit');
+        let normals = geometry.getAttribute('normal');
+        let normalGeometry = null;
+        if (!normals) {
+          normalGeometry = geometry.clone();
+          normalGeometry.computeVertexNormals();
+          normals = normalGeometry.getAttribute('normal');
+        }
+        normalMatrix.getNormalMatrix(source.matrixWorld);
         for (let i = 0; i < position.count; i++) {
           point.fromBufferAttribute(position, i).applyMatrix4(source.matrixWorld);
           batch.positions.push(point.x, point.y, point.z);
+          direction.fromBufferAttribute(normals,i).applyNormalMatrix(normalMatrix);
+          batch.normals.push(direction.x,direction.y,direction.z);
+          batch.sky.push(sky ? sky.getX(i) : 0);
+          batch.emission.push(emission ? emission.getX(i) : 0);
           batch.uvs.push(uv ? uv.getX(i) : 0, uv ? uv.getY(i) : 0);
           batch.colors.push(color ? color.getX(i) : 1, color ? color.getY(i) : 1, color ? color.getZ(i) : 1);
         }
+        if (normalGeometry) normalGeometry.dispose();
         if (geometry.index) {
           for (let i = 0; i < geometry.index.count; i++) batch.indices.push(offset + geometry.index.getX(i));
         } else {
@@ -75,6 +92,9 @@
       for (const [original, batch] of batches) {
         const geometry = new THREE.BufferGeometry();
         geometry.setAttribute('position', new THREE.Float32BufferAttribute(batch.positions, 3));
+        geometry.setAttribute('normal', new THREE.Float32BufferAttribute(batch.normals, 3));
+        geometry.setAttribute('cdSky', new THREE.Float32BufferAttribute(batch.sky, 1));
+        geometry.setAttribute('cdEmit', new THREE.Float32BufferAttribute(batch.emission, 1));
         geometry.setAttribute('uv', new THREE.Float32BufferAttribute(batch.uvs, 2));
         geometry.setAttribute('color', new THREE.Float32BufferAttribute(batch.colors, 3));
         geometry.setIndex(batch.indices);
@@ -87,6 +107,7 @@
           opacity: original.opacity, alphaTest: original.alphaTest,
           depthWrite: original.depthWrite, fog: true,
         });
+        if (Game.lighting3d) Game.lighting3d.attachMaterial(material, THREE);
         group.add(new THREE.Mesh(geometry, material));
       }
       return { cx: column.cx, cz: column.cz, group, bytes: totalBytes, stale: false, sourceKeys: column.chunkKeys || [] };

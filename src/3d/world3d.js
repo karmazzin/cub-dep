@@ -103,6 +103,8 @@
     if (!world) return;
     if (!world.chunks) world.chunks = new Map();
     world.chunks.clear();
+    world.lightRevision = (world.lightRevision || 0) + 1;
+    if (world.skyColumns) world.skyColumns.clear();
     if (world.generatedChunks) world.generatedChunks.clear();
     else world.generatedChunks = new Set();
     if (world.decoratedColumns) world.decoratedColumns.clear();
@@ -156,6 +158,7 @@
   }
 
   function getGameplayBlockId3D(state, id) {
+    if (id === BLOCK.TORCH || id === BLOCK.LANTERN) return BLOCK.AIR;
     if (state && state.worldMeta && state.worldMeta.superOptimization) {
       if (id === BLOCK.WATER || id === BLOCK.HOT_WATER) return BLOCK.SNOW;
       if (id === BLOCK.LAVA || id === BLOCK.VOLCANIC_LAVA) return BLOCK.STONE;
@@ -195,6 +198,8 @@
   function markChunkDirty3D(state, x, y, z) {
     const world = state && state.world;
     if (!world || !world.dirtyChunks || !inBounds3D(world, x, y, z)) return;
+    world.lightRevision = (world.lightRevision || 0) + 1;
+    if (world.skyColumns) world.skyColumns.delete(`${x},${z}`);
     const size = Game.constants3d.CHUNK_SIZE;
     const chunks = world.suppressChunkDirty
       ? (world.suppressedDirtyChunks || (world.suppressedDirtyChunks = new Set()))
@@ -274,6 +279,7 @@
     markChunkDirty3D(state, x, y - 1, z);
     markChunkModified3D(state, x, y, z);
     disturbStaticWaterNear(state, x, y, z);
+    if (Game.lighting3d) Game.lighting3d.blockChanged(state, x, y, z, previousId, id);
     return true;
   }
 
@@ -399,7 +405,14 @@
       && id !== BLOCK.DRY_BUSH
       && id !== BLOCK.ALGAE
       && id !== BLOCK.TALL_ALGAE
-      && id !== BLOCK.ACTIVE_STRANGE_PORTAL;
+      && id !== BLOCK.ACTIVE_STRANGE_PORTAL
+      && id !== BLOCK.TORCH
+      && id !== BLOCK.LANTERN
+      && id !== BLOCK.GLOW_BERRIES
+      && id !== BLOCK.CAVE_VINE
+      && id !== BLOCK.SMALL_WHITE_MUSHROOM
+      && id !== BLOCK.SMALL_FLY_AGARIC
+      && id !== BLOCK.SMALL_GLOW_MUSHROOM;
   }
 
   function pruneKeySetInChunk(set, bounds) {
@@ -494,6 +507,8 @@
     const key = chunkKeyFromCoords3D(cx, cy, cz);
     const chunk = getChunk3D(world, cx, cy, cz, true);
     chunk.blocks.set(blocks);
+    world.lightRevision = (world.lightRevision || 0) + 1;
+    if (world.skyColumns) world.skyColumns.clear();
     chunk.fluidLevel.set(fluidLevel);
     if (!chunk.grassLevel) chunk.grassLevel = new Uint8Array(chunk.blocks.length);
     if (grassLevel) chunk.grassLevel.set(grassLevel);

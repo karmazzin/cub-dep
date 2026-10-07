@@ -1,4 +1,5 @@
 (() => {
+  if (typeof importScripts === 'function') importScripts('underground3d.js');
   const WATER_LEVEL = 14;
   const STATIC_WATER_LEVEL = 8;
   const SNOW_LEVEL = 48;
@@ -799,6 +800,7 @@
     if (x <= 0 || z <= 0 || x >= world.w - 1 || z >= world.d - 1) return blockIds.BEDROCK;
     const portal = undergroundPortalBlockAt(seed, x, y, z, world, blockIds);
     if (portal !== null) return portal;
+    if (typeof CubDepUnderground !== 'undefined') return CubDepUnderground.blockAt(seed, x, y, z, world, blockIds);
     const floor = 8 + Math.floor(smoothNoise(seed + 4101, x / 55, z / 55) * 7);
     const ceiling = 86 + Math.floor(smoothNoise(seed + 4103, x / 70, z / 70) * 22);
     if (y <= floor) return y === floor && smoothNoise(seed + 4105, x / 13, z / 13) > 0.72 ? blockIds.DEEPSTONE : blockIds.STONE;

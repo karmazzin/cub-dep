@@ -20,6 +20,8 @@
   let autosavePending = false;
   let autosaveBaseWorldId = '';
   let dimensionSwitching = false;
+  let lastMusicCheck = -Infinity;
+  let musicBiome = null;
   const input = Game.input3d.createInput3D(canvas3d, () => state, overlay);
   const AUTOSAVE_WORLD_ID = '__autosave__';
   const AUTOSAVE_INTERVAL_MS = 10000;
@@ -41,6 +43,11 @@
     beach: '#d8c78a',
     geysers: '#9a7b5a',
     deep_cavern: '#35353a',
+    ruined_cities: '#998b79',
+    lush_caves: '#408d59',
+    deep_chasms: '#30263f',
+    quiet_lakes: '#367d9b',
+    ash_depths: '#914b36',
   };
   const SPAWN_SEED_SEARCH_ATTEMPTS = 3000;
   const PLAYER_SKIN_STORAGE_KEY = 'cubdep-player-skin';
@@ -267,6 +274,7 @@
       seed: form.seed && form.seed.trim() ? form.seed.trim() : makeSeed(),
       mode: expandedBlockAssortment || form.mode === 'creative' ? 'creative' : 'survival',
       shadersEnabled: form.shadersEnabled === true,
+      dynamicLightingEnabled: false,
       expandedBlockAssortment,
       playerSkin: normalizePlayerSkin(form.playerSkin || getStoredPlayerSkin()),
       chunkRenderDistance,
@@ -497,7 +505,7 @@
 
   function renderBiomeOptions(selected) {
     const labels = Game.generation3d && Game.generation3d.BIOME_LABELS ? Game.generation3d.BIOME_LABELS : {};
-    return Object.keys(labels).map((id) => `
+    return Object.keys(labels).filter((id) => id !== 'caves').map((id) => `
       <option value="${escapeHtml(labels[id])}" ${String(selected || '').toLowerCase() === String(labels[id]).toLowerCase() || String(selected || '').toLowerCase() === id ? 'selected' : ''}>${escapeHtml(labels[id])}</option>
     `).join('');
   }
@@ -568,8 +576,24 @@
     else renderUnifiedMenu('start', 'education-country');
   }
 
+  function syncBiomeMusic(force = false) {
+    if (!Game.audio || !Game.audio.updateMusic) return;
+    const active = screen === 'playing' && !!state && !document.hidden;
+    if (active && Game.generation3d && Game.generation3d.getBiomeAt3D) {
+      const now = performance.now();
+      if (force || now - lastMusicCheck >= 500) {
+        musicBiome = Game.generation3d.getPlayerBiome3D
+          ? Game.generation3d.getPlayerBiome3D(state)
+          : Game.generation3d.getBiomeAt3D(state, state.player.x, state.player.z);
+        lastMusicCheck = now;
+      }
+    }
+    Game.audio.updateMusic(musicBiome, active);
+  }
+
   function setScreen(nextScreen) {
     screen = nextScreen;
+    syncBiomeMusic(true);
     const worldVisible = screen === 'playing' || screen === 'paused' || screen === 'inventory' || screen === 'map';
     const menuVisible = screen === 'menu' || screen === 'paused';
     const inventoryVisible = screen === 'inventory';
@@ -1746,7 +1770,8 @@
   }
 
   function drawItemMapCells(ctx, mapX, mapY, scale, data) {
-    const cells = data && data.cells && data.cells.biome ? data.cells.biome : {};
+    const layer = Game.inventory3d.getMapLayer(data, currentDimension());
+    const cells = layer && layer.cells && layer.cells.biome ? layer.cells.biome : {};
     ctx.save();
     ctx.fillStyle = '#101316';
     ctx.fillRect(mapX, mapY, state.world.w * scale, state.world.d * scale);
@@ -2345,6 +2370,41 @@
     ctx.restore();
   }
 
+  function drawUndergroundStructures(ctx, mapX, mapY, scale, stack) {
+    if (!Game.inventory3d || !Game.inventory3d.getMapStructures) return;
+    const size = 9 * (window.devicePixelRatio || 1);
+    for (const structure of Game.inventory3d.getMapStructures(state, stack)) {
+      const x = mapX + structure.x * scale;
+      const y = mapY + structure.z * scale;
+      ctx.save();
+      ctx.strokeStyle = '#f1dbac';
+      ctx.fillStyle = '#302b2b';
+      ctx.lineWidth = Math.max(2, size / 3);
+      ctx.beginPath();
+      if (structure.type === 'giant_gates') {
+        ctx.moveTo(x - size, y + size);
+        ctx.lineTo(x - size, y - size / 2);
+        ctx.lineTo(x, y - size);
+        ctx.lineTo(x + size, y - size / 2);
+        ctx.lineTo(x + size, y + size);
+      } else {
+        ctx.arc(x, y, size, 0, Math.PI);
+        ctx.moveTo(x - size, y);
+        ctx.lineTo(x + size, y);
+      }
+      ctx.stroke();
+      ctx.font = `${Math.round(size * 1.2)}px sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = '#17181e';
+      const label = structure.name || (structure.type === 'giant_gates' ? 'Великие врата' : 'Древний зал');
+      ctx.strokeText(label, x, y + size * 2.5);
+      ctx.fillStyle = '#f1dbac';
+      ctx.fillText(label, x, y + size * 2.5);
+      ctx.restore();
+    }
+  }
+
   function drawMapWaypoint(ctx, mapX, mapY, scale) {
     const waypoint = state && state.ui ? state.ui.mapWaypoint : null;
     if (!waypoint) return;
@@ -2440,6 +2500,7 @@
       drawTreeHouses(ctx, x, y, scale, world);
       drawSpawnTentMarker(ctx, x, y, scale, world);
     }
+    drawUndergroundStructures(ctx, x, y, scale, itemStack);
     drawMapWaypoint(ctx, x, y, scale);
     drawBotMarkers(ctx, x, y, scale, world);
 
@@ -2481,7 +2542,7 @@
       <div class="map-toolbar">
         <div class="map-title">
           <h2>${itemStack ? 'Карта' : 'Карта мира'}</h2>
-          <div class="map-subtitle">${itemStack ? 'Заполняется по исследованию, структуры скрыты' : `${name}${seed ? ` / ${seed}` : ''}`}</div>
+          <div class="map-subtitle">${itemStack ? 'Заполняется по исследованию, видны открытые структуры' : `${name}${seed ? ` / ${seed}` : ''}`}</div>
         </div>
         <div class="map-actions">
           <button class="map-btn" type="button" data-map-action="center">К игроку</button>
@@ -2492,12 +2553,15 @@
       <div class="map-canvas-wrap">
         <canvas class="map-canvas"></canvas>
         <div class="map-legend">
-          ${Object.keys(MAP_BIOME_COLORS).map((biome) => `
+          ${Object.keys(MAP_BIOME_COLORS).filter((biome) => currentDimension() === 'underground'
+            ? ['ruined_cities', 'lush_caves', 'deep_chasms', 'quiet_lakes', 'ash_depths'].includes(biome)
+            : !['deep_cavern', 'ruined_cities', 'lush_caves', 'deep_chasms', 'quiet_lakes', 'ash_depths'].includes(biome)).map((biome) => `
             <div class="map-legend-item">
               <span class="map-legend-swatch" style="background:${MAP_BIOME_COLORS[biome]}"></span>
               <span>${escapeHtml(labels[biome] || biome)}</span>
             </div>
           `).join('')}
+          ${currentDimension() === 'underground' ? '<div class="map-legend-item"><span>П — Врата исполинов; ◡ — Древний зал</span></div>' : ''}
           ${itemStack ? '' : `<div class="map-legend-item">
             <span class="map-legend-swatch" style="background:#d6b45d"></span>
             <span>Деревня</span>
@@ -2610,15 +2674,11 @@
     const bx = Math.floor(clamp(waypoint.x, 1, state.world.w - 2));
     const bz = Math.floor(clamp(waypoint.z, 1, state.world.d - 2));
     const generation = Game.generation3d;
-    const y = generation && generation.getSurfaceSpawnY3D
-      ? generation.getSurfaceSpawnY3D(state, bx, bz)
-      : Math.min(state.world.h - 1, Math.max(2, state.player.y));
-    state.ui.pendingMapTeleport = {
-      x: bx + 0.5,
-      y: clamp(Number.isFinite(y) ? y : state.player.y, 1, state.world.h + 4),
-      z: bz + 0.5,
-      radius: MAP_TELEPORT_CHUNK_RADIUS,
-    };
+    const point = generation && generation.getMapTeleportPoint3D
+      ? generation.getMapTeleportPoint3D(state, bx, bz)
+      : { x: bx + 0.5, y: generation && generation.getSurfaceSpawnY3D ? generation.getSurfaceSpawnY3D(state, bx, bz) : state.player.y, z: bz + 0.5 };
+    if (!point) { setNotice('Рядом с целью нет свободного места для телепортации'); return; }
+    state.ui.pendingMapTeleport = { ...point, radius: MAP_TELEPORT_CHUNK_RADIUS };
     state.ui.topNoticeText = 'Телепортация';
     state.ui.mapWaypoint = null;
     closeMap();
@@ -2657,6 +2717,19 @@
     const radius = Number.isFinite(teleport.radius) ? teleport.radius : MAP_TELEPORT_CHUNK_RADIUS;
     generation.ensureChunksAroundPoint3D(state, teleport.x, teleport.y, teleport.z, radius);
     if (generation.chunksAroundPointReady3D(state, teleport.x, teleport.y, teleport.z, radius)) {
+      if (currentDimension() === 'underground' && generation.getMapTeleportPoint3D) {
+        const point = generation.getMapTeleportPoint3D(state, teleport.x, teleport.z);
+        if (!point) {
+          state.ui.pendingMapTeleport = null;
+          state.ui.topNoticeText = '';
+          setNotice('Рядом с целью нет свободного места для телепортации');
+          return;
+        }
+        if (point.x !== teleport.x || point.y !== teleport.y || point.z !== teleport.z) {
+          Object.assign(teleport, point);
+          return;
+        }
+      }
       finishPendingMapTeleport(teleport);
     }
   }
@@ -2913,6 +2986,7 @@
       }
     }
     if (screen === 'playing' && state) {
+      if (!document.hidden) state.worldMeta.dayTime = ((state.worldMeta.dayTime || 0) + Math.min(1, Math.max(0, frameMs / 1000))) % 1020;
       update(dt);
       triggerAutosave();
       if (screen === 'playing') {
@@ -2931,6 +3005,7 @@
       if (state.perf) state.perf.renderMs = performance.now() - renderStart;
       if (screen === 'map') renderMap();
     }
+    syncBiomeMusic();
     if (state && state.perf) state.perf.frameCpuMs = performance.now() - frameStart;
     requestAnimationFrame(loop);
   }
@@ -3326,6 +3401,7 @@
   window.addEventListener('pagehide', () => triggerAutosave(true));
   window.addEventListener('beforeunload', () => triggerAutosave(true));
   document.addEventListener('visibilitychange', () => {
+    syncBiomeMusic(true);
     if (document.visibilityState === 'hidden') triggerAutosave(true);
   });
   renderUnifiedMenu('start', 'main');

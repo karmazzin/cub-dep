@@ -183,6 +183,10 @@
     VOLCANIC_LAVA: 181,
     TNT_TABLE: 182,
     CUSTOM_TNT: 183,
+    TORCH: 184, // Retired ID; reserved for old saves.
+    LANTERN: 185, // Retired ID; reserved for old saves.
+    GLOW_BERRIES: 186,
+    CAVE_VINE: 187,
   };
 
   const LETTER_BLOCKS = {
@@ -258,6 +262,10 @@
   };
 
   const BLOCK_COLORS = {
+    [BLOCK.TORCH]: '#ffc05a',
+    [BLOCK.LANTERN]: '#ffe09b',
+    [BLOCK.GLOW_BERRIES]: '#edb54a',
+    [BLOCK.CAVE_VINE]: '#4e793b',
     [BLOCK.GRASS]: '#5d9f2f',
     [BLOCK.DIRT]: '#785236',
     [BLOCK.STONE]: '#777777',
@@ -385,6 +393,10 @@
   }
 
   const BREAK_TIME = {
+    [BLOCK.TORCH]: 0.2,
+    [BLOCK.LANTERN]: 0.6,
+    [BLOCK.GLOW_BERRIES]: 0.15,
+    [BLOCK.CAVE_VINE]: 0.15,
     [BLOCK.GRASS]: 1,
     [BLOCK.DIRT]: 1,
     [BLOCK.WOOD]: 2,
@@ -512,6 +524,8 @@
   }
 
   const PLACEABLE = new Set([
+    BLOCK.GLOW_BERRIES,
+    BLOCK.CAVE_VINE,
     BLOCK.DIRT,
     BLOCK.STONE,
     BLOCK.BROKEN_STONE,

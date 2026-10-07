@@ -6,7 +6,7 @@
   const HOTBAR_SIZE = 10;
   const MAX_STACK = 100;
   const MAP_REVEAL_RADIUS = 100;
-  const REMOVED_ITEM_IDS = new Set([-10, -11]);
+  const REMOVED_ITEM_IDS = new Set([-10, -11, 184, 185]);
   let carried = null;
   let carriedOrigin = null;
   let carriedReturnOrigin = null;
@@ -766,6 +766,27 @@
     return stack.data;
   }
 
+  function mapDimension(state) {
+    return state && ((state.world && state.world.dimension) || (state.worldMeta && state.worldMeta.currentDimension)) === 'underground' ? 'underground' : 'overworld';
+  }
+
+  function getMapLayer(data, dimension) {
+    // Legacy cells belong to the overworld; keep their save representation intact.
+    if (dimension !== 'underground') return data;
+    if (!data.dimensions || typeof data.dimensions !== 'object') data.dimensions = {};
+    if (!data.dimensions.underground) data.dimensions.underground = { cells: { biome: {} }, structures: {} };
+    return data.dimensions.underground;
+  }
+
+  function getMapStructures(state, stack = null) {
+    if (mapDimension(state) !== 'underground') return [];
+    const generation = Game.generation3d;
+    const structures = generation && generation.getUndergroundStructures3D ? generation.getUndergroundStructures3D(state) : [];
+    if (!stack) return structures;
+    const layer = getMapLayer(ensureMapData(stack), 'underground');
+    return structures.filter((structure) => layer.structures && layer.structures[structure.id]);
+  }
+
   function revealMapCell(state, data, x, z) {
     if (!state || !state.world || !data) return false;
     if (x < 0 || z < 0 || x >= state.world.w || z >= state.world.d) return false;
@@ -784,11 +805,20 @@
     const radius = Math.max(2, Math.min(MAP_REVEAL_RADIUS, data.radius | 0));
     const px = Math.floor(state.player.x);
     const pz = Math.floor(state.player.z);
+    const layer = getMapLayer(data, mapDimension(state));
     let updated = 0;
     for (let z = pz - radius; z <= pz + radius; z += 1) {
       for (let x = px - radius; x <= px + radius; x += 1) {
         if ((x - px) * (x - px) + (z - pz) * (z - pz) > radius * radius) continue;
-        if (revealMapCell(state, data, x, z)) updated += 1;
+        if (revealMapCell(state, layer, x, z)) updated += 1;
+      }
+    }
+    if (mapDimension(state) === 'underground') {
+      if (!layer.structures) layer.structures = {};
+      for (const structure of getMapStructures(state)) {
+        if (!layer.cells.biome[`${Math.floor(structure.x)},${Math.floor(structure.z)}`] || layer.structures[structure.id]) continue;
+        layer.structures[structure.id] = true;
+        updated += 1;
       }
     }
     return updated;
@@ -1034,6 +1064,7 @@
       if (block) {
         return Array.from(new Set(Object.values(block)
           .filter((id) => Number.isFinite(id)
+            && !REMOVED_ITEM_IDS.has(id)
             && id !== block.AIR
             && id !== block.TNT_TABLE
             && id !== block.CUSTOM_TNT)))
@@ -1357,6 +1388,8 @@
     noteTextFromStack,
     saveNoteText,
     ensureMapData,
+    getMapLayer,
+    getMapStructures,
     updateInventoryMaps,
     findFirstMapStack,
     normalizeChestCode,

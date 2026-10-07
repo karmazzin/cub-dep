@@ -4,7 +4,7 @@ const vm = require('vm');
 const THREE = require('../vendor/three.min.js');
 const context = { window: { CubDep: {} }, THREE };
 vm.createContext(context);
-for (const name of ['constants3d', 'distantImages3d']) vm.runInContext(fs.readFileSync(`${__dirname}/../src/3d/${name}.js`, 'utf8'), context);
+for (const name of ['constants3d', 'lighting3d', 'distantImages3d']) vm.runInContext(fs.readFileSync(`${__dirname}/../src/3d/${name}.js`, 'utf8'), context);
 const scene = new THREE.Scene();
 const cache = context.window.CubDep.distantImages3d.create(scene);
 const camera = new THREE.PerspectiveCamera(72, 1, 0.05, 300);
@@ -14,6 +14,10 @@ const state = { world: {}, player: { x: 8, z: 56 }, worldMeta: { superOptimizati
 const texture = new THREE.Texture();
 const sources = [0, 1].map(cx => {
   const mesh = new THREE.Mesh(new THREE.BoxGeometry(16, 10, 16), new THREE.MeshLambertMaterial({ map: texture }));
+  const count = mesh.geometry.getAttribute('position').count;
+  mesh.geometry.setAttribute('cdSky', new THREE.Float32BufferAttribute(new Float32Array(count).fill(0.75),1));
+  mesh.geometry.setAttribute('cdEmit', new THREE.Float32BufferAttribute(new Float32Array(count).fill(0.5),1));
+  if (cx === 1) mesh.geometry.deleteAttribute('normal');
   mesh.position.set(cx * 16 + 8, 5, 8);
   mesh.updateMatrixWorld(true);
   return { cx, cz: 0, meshes: [mesh], ready: true };
@@ -46,7 +50,10 @@ scene.traverse(object => {
   assert.equal(object.material.map, texture);
   assert(object.material.isMeshBasicMaterial);
   assert(!object.castShadow);
-  assert(!object.geometry.getAttribute('normal'), 'cached geometry drops lighting attributes');
+  assert(object.geometry.getAttribute('normal'), 'lighting needs retained or computed normals');
+  assert.equal(object.geometry.getAttribute('cdSky').getX(0),0.75);
+  assert.equal(object.geometry.getAttribute('cdEmit').getX(0),0.5);
+  assert(object.material.userData.cdLighting, 'cached terrain must share lighting shader');
   assert.notEqual(object.geometry, sources[0].meshes[0].geometry);
 });
 cache.invalidate(0, 0);
