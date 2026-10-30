@@ -101,6 +101,13 @@
   function clearWorld3D(state) {
     const world = state && state.world;
     if (!world) return;
+    if (world.roadPlanningWorker) world.roadPlanningWorker.terminate();
+    world.roadPlanningWorker = null;
+    delete world.villageRoadJob;
+    delete world.villageRoads;
+    delete world.villageRoadColumns;
+    delete world.roadWorkerFailed;
+    if (world.structureDependencies) world.structureDependencies.clear();
     if (!world.chunks) world.chunks = new Map();
     world.chunks.clear();
     world.lightRevision = (world.lightRevision || 0) + 1;

@@ -51,7 +51,7 @@
         id: worldMeta && worldMeta.id ? worldMeta.id : null,
         name: worldMeta && worldMeta.name ? worldMeta.name : 'Новый 3D мир',
         seed: worldMeta && worldMeta.seed ? worldMeta.seed : '',
-        mode: worldMeta && (worldMeta.expandedBlockAssortment || worldMeta.explosionPackEnabled) ? 'creative' : (worldMeta && worldMeta.mode ? worldMeta.mode : 'survival'),
+        mode: worldMeta && (worldMeta.worldType === 'structure' || worldMeta.expandedBlockAssortment || worldMeta.explosionPackEnabled) ? 'creative' : (worldMeta && worldMeta.mode ? worldMeta.mode : 'survival'),
         shadersEnabled: !!(worldMeta && worldMeta.shadersEnabled),
         dynamicLightingEnabled: false,
         expandedBlockAssortment: !!(worldMeta && worldMeta.expandedBlockAssortment),
@@ -145,6 +145,7 @@
       entities: {
         sheep: [],
         bots: [],
+        villagers: [],
         pets,
       },
       pause: {

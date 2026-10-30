@@ -877,6 +877,7 @@
   }
 
   function terrainBlockAt(seed, x, y, z, world, blockIds) {
+    if (world && world.worldMeta && world.worldMeta.worldType === 'structure') return y === 0 ? blockIds.BEDROCK : blockIds.AIR;
     if (world && world.dimension === 'underground') return undergroundTerrainBlockAt(seed, x, y, z, world, blockIds);
     const meta = world && world.worldMeta;
     let sourceX = x;

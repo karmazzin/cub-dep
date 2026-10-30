@@ -20,6 +20,7 @@
   let autosavePending = false;
   let autosaveBaseWorldId = '';
   let dimensionSwitching = false;
+  let structureSavePromise = null;
   let lastMusicCheck = -Infinity;
   let musicBiome = null;
   const input = Game.input3d.createInput3D(canvas3d, () => state, overlay);
@@ -639,6 +640,7 @@
           <div class="menu-actions menu-actions-main">
             <button class="menu-btn menu-btn-primary" type="button" data-action="show-single-world">Одиночная игра</button>
             <button class="menu-btn" type="button" data-action="show-bot-world" data-context="start">Играть с ботами</button>
+            <button class="menu-btn" type="button" data-action="create-structure-world">Структурный мир</button>
             <button class="menu-btn" type="button" data-action="show-load" data-context="start">Загрузить мир</button>
             <button class="menu-btn" type="button" data-action="show-education" data-context="start">Обучение</button>
           </div>
@@ -1078,6 +1080,7 @@
         ${fields}
         <div class="menu-actions">
           ${primary}
+          ${isPause && state && state.worldMeta.worldType === 'structure' ? '<button class="menu-btn" type="button" data-action="save-structure">Сохранить изменения</button>' : ''}
           ${creatorAction}
           ${editPlayAction}
           ${isPause ? `<button class="menu-btn" type="button" data-action="show-load" data-context="${context}">Загрузить мир</button>` : ''}
@@ -1314,8 +1317,35 @@
     });
   }
 
+  function saveCurrentStructure() {
+    if (structureSavePromise) return structureSavePromise;
+    const targetState = state;
+    structureSavePromise = (async () => {
+      try {
+        const structure = await Game.structures3d.exportStructure3D(targetState);
+        const blob = new Blob([JSON.stringify(structure, null, 2)], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = `structure-${targetState.worldMeta.id}.json`;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        window.setTimeout(() => URL.revokeObjectURL(url), 10000);
+        targetState.ui.noticeText = 'Структура сохранена в файл';
+        targetState.ui.noticeTimer = 3;
+        return true;
+      } catch (error) {
+        window.alert('Не удалось сохранить структуру в файл. Попробуйте ещё раз.');
+        return false;
+      }
+    })().finally(() => { structureSavePromise = null; });
+    return structureSavePromise;
+  }
+
   async function askSaveCurrentWorld() {
     if (!state || !state.worldMeta) return true;
+    if (state.worldMeta.worldType === 'structure') return saveCurrentStructure();
     const name = state.worldMeta.name || 'Мир';
     if (!window.confirm(`Сохранить мир "${name}" перед выходом?`)) return true;
     const saved = await saveCurrentWorld();
@@ -2016,11 +2046,12 @@
     ctx.save();
     ctx.strokeStyle = 'rgba(68,44,24,0.76)';
     ctx.lineWidth = Math.max(2 * window.devicePixelRatio, Math.min(5 * window.devicePixelRatio, 2 * window.devicePixelRatio * Math.sqrt(scale)));
-    ctx.setLineDash([5 * window.devicePixelRatio, 4 * window.devicePixelRatio]);
     for (const link of links) {
       ctx.beginPath();
       ctx.moveTo(mapX + link.fromX * scale, mapY + link.fromZ * scale);
-      ctx.lineTo(mapX + link.toX * scale, mapY + link.toZ * scale);
+      if (link.points) {
+        for (const point of link.points) ctx.lineTo(mapX + point.x * scale, mapY + point.z * scale);
+      } else ctx.lineTo(mapX + link.toX * scale, mapY + link.toZ * scale);
       ctx.stroke();
     }
     ctx.setLineDash([]);
@@ -2782,7 +2813,7 @@
       if (!state.worldMeta.dimensionPlayers) state.worldMeta.dimensionPlayers = {};
       state.worldMeta.dimensionPlayers[fromDimension] = captureDimensionPlayer();
       state.dimensionWorlds[fromDimension] = state.world;
-      state.dimensionEntities[fromDimension] = state.entities ? { sheep: Array.isArray(state.entities.sheep) ? state.entities.sheep : [] } : { sheep: [] };
+      state.dimensionEntities[fromDimension] = state.entities ? { sheep: Array.isArray(state.entities.sheep) ? state.entities.sheep : [], villagers: state.entities.villagers || [] } : { sheep: [], villagers: [] };
 
       let nextWorld = state.dimensionWorlds[targetDimension];
       if (!nextWorld) {
@@ -2940,6 +2971,8 @@
     updatePortalTravel(dt);
     t0 = performance.now();
     if (Game.entities3d) Game.entities3d.updateEntities3D(state, dt);
+    if (Game.villagers3d) Game.villagers3d.updateVillagers3D(state, dt);
+    if (Game.villageRoads3d && state.worldMeta.currentDimension !== 'underground') Game.generation3d.getVillageRoadLinks3D(state);
     if (Game.bots3d) Game.bots3d.updateBots3D(state, dt);
     if (Game.pets3d) Game.pets3d.updatePets3D(state, input.input, actions, dt);
     state.perf.entitiesMs = performance.now() - t0;
@@ -3035,6 +3068,18 @@
       resumeWorld();
     } else if (action === 'main-menu') {
       returnToMainMenu();
+    } else if (action === 'save-structure') {
+      saveCurrentStructure();
+    } else if (action === 'create-structure-world') {
+      startWorldFromMeta({
+        id: `structure-${Date.now().toString(36)}`,
+        name: 'Структура',
+        seed: 'structure',
+        worldType: 'structure',
+        mode: 'creative',
+        playerSkin: getStoredPlayerSkin(),
+        botsEnabled: false,
+      });
     } else if (action === 'show-single-world') {
       renderUnifiedMenu('start', 'world-create');
     } else if (action === 'show-load') {

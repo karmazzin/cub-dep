@@ -1,7 +1,17 @@
 (() => {
   const Game = window.CubDep;
   const { BLOCK } = Game.blocks;
-  const { clearWorld3D, setBlock3D, getStoredBlock3D: getBlock3D, setStaticWater3D, setLava3D, setVolcanicLava3D, setGrassLevel3D, getGrassLevel3D, removeChunk3D, installGeneratedChunk3D, installSavedChunk3D, getChunkSnapshot3D } = Game.world3d;
+  const { clearWorld3D, setBlock3D: writeBlock3D, getStoredBlock3D: getBlock3D, setStaticWater3D, setLava3D, setVolcanicLava3D, setGrassLevel3D, getGrassLevel3D, removeChunk3D, installGeneratedChunk3D, installSavedChunk3D, getChunkSnapshot3D } = Game.world3d;
+  function isProtectedGenerationCell(state, x, y, z) {
+    const world = state.world;
+    if (!world.preparingColumn) return false;
+    const key = `${Math.floor((x - (world.cavernFallProjectionX || 0)) / CHUNK_SIZE)},${Math.floor(y / CHUNK_SIZE)},${Math.floor((z - (world.cavernFallProjectionZ || 0)) / CHUNK_SIZE)}`;
+    return !!((world.modifiedChunks && world.modifiedChunks.has(key)) || (world.savedChunks && world.savedChunks.has(key)));
+  }
+  function setBlock3D(state, x, y, z, block) {
+    if (isProtectedGenerationCell(state, x, y, z)) return false;
+    return writeBlock3D(state, x, y, z, block);
+  }
   const {
     CHUNK_SIZE,
     CHUNK_UNLOAD_DISTANCE,
@@ -495,7 +505,7 @@
   }
 
   function getBiomeAt3D(state, x, z) {
-    if (!state || !state.worldMeta) return 'plains';
+    if (!state || !state.worldMeta || state.worldMeta.worldType === 'structure') return 'plains';
     if (state.worldMeta.currentDimension === 'underground') return Game.underground3d ? Game.underground3d.biomeAt(worldSeed(state), x, z) : 'deep_cavern';
     const source = surfaceSourceCell(state, x, z);
     return biomeAt(worldSeed(state), source.x, source.z);
@@ -658,6 +668,7 @@
   }
 
   function updateVolcanoes3D(state, dt) {
+    if (state && state.worldMeta && state.worldMeta.worldType === 'structure') return;
     if (!state || !state.world || currentDimension(state) === 'underground') return;
     const volcanoes = ensureVolcanoState(state);
     if (state.worldMeta && state.worldMeta.superOptimization) {
@@ -848,7 +859,7 @@
     residents.push({ id: `${index}-elder`, profession: 'elder' });
     residents.push({ id: `${index}-guard`, profession: 'guard' });
     const workerProfessions = professions.filter((profession) => profession !== 'elder' && profession !== 'guard');
-    for (let i = 0; residents.length < 12; i += 1) {
+    for (let i = 0; residents.length < 6 + Math.floor(noise2(seed + 4211, index, 0) * 5); i += 1) {
       const profession = workerProfessions.length
         ? workerProfessions[Math.floor(noise2(seed + 4201, index, i) * workerProfessions.length) % workerProfessions.length]
         : 'guard';
@@ -958,6 +969,7 @@
   }
 
   function getVillages3D(state) {
+    if (state && state.worldMeta && state.worldMeta.worldType === 'structure') return [];
     const world = state && state.world;
     if (!world || !state.worldMeta || state.worldMeta.currentDimension === 'underground') return [];
     const cavernAxis = state.worldMeta.easterEgg === 'cavern_fall' ? state.worldMeta.cavernFallAxis : '';
@@ -992,19 +1004,20 @@
         x: candidate.x,
         y: terrainHeight(seed, candidate.x, candidate.z) + 1,
         z: candidate.z,
-        radius: 42 + Math.floor(noise2(seed + 4301, i, 0) * 18),
+        radius: Game.villages3d ? 76 : 42 + Math.floor(noise2(seed + 4301, i, 0) * 18),
         styleId: style.id,
         color: style.color,
         professions,
         residents: villageResidents(seed, i, professions),
       });
     }
+    if (Game.villages3d) for (const village of villages) Game.villages3d.planVillage(seed, village, (x, z) => terrainHeight(seed, x, z));
     world.villagesKey = villagesKey;
     world.villages = villages;
     return villages;
   }
 
-  function getVillageRoadLinks3D(state) {
+  function getVillageRoadLinks3D(state, budgetMs = 2) {
     const villages = getVillages3D(state);
     if (villages.length < 2) return [];
     const connected = new Set([0]);
@@ -1035,7 +1048,7 @@
       }
     }
     if (extra) links.push(extra);
-    return links.map((link) => ({
+    const plannedLinks = links.map((link) => ({
       from: villages[link.from].id,
       to: villages[link.to].id,
       fromX: villages[link.from].x,
@@ -1044,6 +1057,50 @@
       toZ: villages[link.to].z,
       planned: true,
     }));
+    if (!Game.villageRoads3d || state.world.w === 1 || state.world.d === 1) return plannedLinks;
+    const seed = worldSeed(state);
+    for (const link of plannedLinks) {
+      const a = villages.find(v => v.id === link.from), b = villages.find(v => v.id === link.to);
+      const side = link.toX >= link.fromX ? 50 : -50;
+      link.fromY = a.paths.get(`${side},0`).y;
+      link.toY = b.paths.get(`${-side},0`).y;
+    }
+    if (!state.world.roadPlanningInline && typeof Worker !== 'undefined' && !state.world.roadWorkerFailed) {
+      const world = state.world;
+      if (!world.roadPlanningWorker && !world.villageRoads) {
+        try {
+          const worker = new Worker('./src/3d/villageRoadWorker3d.js');
+          world.roadPlanningWorker = worker;
+          worker.onmessage = (event) => {
+            if (world.roadPlanningWorker !== worker) return;
+            world.villageRoads = event.data.roads;
+            world.villageRoadColumns = event.data.columns;
+            if (event.data.error) world.lastGenerationError = event.data.error;
+            world.roadPlanningWorker = null;
+            worker.terminate();
+          };
+          worker.onerror = () => {
+            if (world.roadPlanningWorker !== worker) return;
+            worker.terminate();
+            world.roadPlanningWorker = null;
+            world.roadWorkerFailed = true;
+          };
+          worker.postMessage({ world: { w: world.w, h: world.h, d: world.d }, worldMeta: state.worldMeta });
+        } catch (error) {
+          if (world.roadPlanningWorker) world.roadPlanningWorker.terminate();
+          world.roadPlanningWorker = null;
+          world.roadWorkerFailed = true;
+        }
+      }
+      if (!world.roadWorkerFailed) return world.villageRoads || [];
+    }
+    return Game.villageRoads3d.ensureRoads3D(state, plannedLinks, (x, z) => terrainHeight(seed, x, z), (x, z) => biomeAt(seed, x, z), seed, budgetMs, (x, z) => {
+      const lake = lakeInfo(seed, x, z);
+      const waterY = Number.isFinite(lake.waterLevel) ? lake.waterLevel : WATER_LEVEL;
+      const type = lake.inLake ? 'lake' : (lake.shore ? 'beach' : (geyserValleyInfo(seed, x, z).inValley ? 'geysers' : baseLandBiome(seed, x, z)));
+      return { y: lake.inLake ? waterY - lake.depth : terrainHeight(seed, x, z), waterY,
+        wet: lake.inLake, danger: type === 'volcanic' || type === 'geysers' };
+    });
   }
 
   const TREASURY_COUNT_MIN = 3;
@@ -2021,9 +2078,10 @@
   }
 
   function decorateVillageCellAt(state, seed, x, z, village = null) {
-    const player = state && state.player;
-    if (player && Math.hypot((player.x || 0) - (x + 0.5), (player.z || 0) - (z + 0.5)) < 4.5) return true;
     village = village || findVillageForCell(state, x, z);
+    if (village && Game.villages3d) return Game.villages3d.decorateCell(state, village, x, z);
+    const player = state && state.player;
+    if (player && Math.hypot((player.x || 0) - (x + 0.5), (player.z || 0) - (z + 0.5)) < 4.5) return false;
     if (!village) return false;
     const cell = villageCellAt(village, x, z);
     if (!cell) return true;
@@ -2502,6 +2560,7 @@
   }
 
   function terrainBlockAt(seed, x, y, z, world = null) {
+    if (world && world.worldMeta && world.worldMeta.worldType === 'structure') return y === 0 ? BLOCK.BEDROCK : BLOCK.AIR;
     if (world && world.dimension === 'underground') return undergroundTerrainBlockAt(seed, x, y, z, world, world.worldMeta);
     const meta = world && world.worldMeta;
     const source = Game.easterEggs3d
@@ -2514,6 +2573,7 @@
   }
 
   function getSurfaceSpawnY3D(state, x, z) {
+    if (state.worldMeta && state.worldMeta.worldType === 'structure') return 2;
     const world = state && state.world;
     if (!world) return 2;
     const seed = worldSeed(state);
@@ -2655,6 +2715,7 @@
     const world = state && state.world;
     const centerX = Math.floor((world && world.w ? world.w : 0) / 2);
     const centerZ = Math.floor((world && world.d ? world.d : 0) / 2);
+    if (state.worldMeta && state.worldMeta.worldType === 'structure') return { x: centerX, z: centerZ };
     const targetBiome = options.anyBiome ? 'any' : selectedSpawnBiome(state);
     const cavernFallAxis = currentDimension(state) === 'overworld' && state && state.worldMeta && state.worldMeta.easterEgg === 'cavern_fall'
       ? state.worldMeta.cavernFallAxis
@@ -2757,6 +2818,7 @@
 
   function markStructureChestLoot(state, x, y, z, lootTable) {
     if (!state || !state.world || !lootTable) return;
+    if (isProtectedGenerationCell(state, x, y, z)) return;
     if (Number.isFinite(state.world.cavernFallProjectionX)) x -= state.world.cavernFallProjectionX;
     if (Number.isFinite(state.world.cavernFallProjectionZ)) z -= state.world.cavernFallProjectionZ;
     if (x < 0 || x >= state.world.w || z < 0 || z >= state.world.d) return;
@@ -2797,6 +2859,7 @@
 
   function setStructureChest(state, x, y, z, slots, extra = {}) {
     if (!state || !state.world) return;
+    if (isProtectedGenerationCell(state, x, y, z)) return;
     if (Number.isFinite(state.world.cavernFallProjectionX)) x -= state.world.cavernFallProjectionX;
     if (Number.isFinite(state.world.cavernFallProjectionZ)) z -= state.world.cavernFallProjectionZ;
     if (x < 0 || x >= state.world.w || z < 0 || z >= state.world.d) return;
@@ -3055,7 +3118,7 @@
         ? minX <= centerX && maxX >= centerX && maxZ >= bounds.minZ && minZ < bounds.maxZ
         : (axis === 'z'
           ? minZ <= centerZ && maxZ >= centerZ && maxX >= bounds.minX && minX < bounds.maxX
-          : candidate.x >= bounds.minX && candidate.x < bounds.maxX && candidate.z >= bounds.minZ && candidate.z < bounds.maxZ);
+          : maxX >= bounds.minX && minX < bounds.maxX && maxZ >= bounds.minZ && minZ < bounds.maxZ);
       if (!intersects) continue;
       if (axis === 'x') state.world.cavernFallProjectionX = centerX;
       if (axis === 'z') state.world.cavernFallProjectionZ = centerZ;
@@ -3063,6 +3126,7 @@
         createBlasterMinerHouseAt3D(state, candidate.x, candidate.z, {
           key: candidate.key,
           cave: candidate.cave,
+          groundY: terrainHeight(worldSeed(state), candidate.x, candidate.z),
         });
       } finally {
         delete state.world.cavernFallProjectionX;
@@ -3332,7 +3396,6 @@
     const x = Math.round(candidate.x);
     const z = Math.round(candidate.z);
     const groundY = Number.isFinite(candidate.groundY) ? candidate.groundY : surfaceYForStructure(state, x, z);
-    if (!canBuildTreeHouseAt(state, x, groundY, z)) return null;
     const trunkHeight = 11 + Math.floor(noise2(worldSeed(state) + 5807, x, z) * 2);
     const floorY = groundY + trunkHeight;
     if (!structureWriteVolumeReady(
@@ -3344,6 +3407,7 @@
       groundY + TREE_HOUSE_CLEAR_HEIGHT,
       z + TREE_HOUSE_FOOTPRINT_RADIUS
     )) return null;
+    if (!canBuildTreeHouseAt(state, x, groundY, z)) return null;
     state.world.suppressChunkModification = (state.world.suppressChunkModification || 0) + 1;
     state.world.allowChunkCreationWrites = (state.world.allowChunkCreationWrites || 0) + 1;
     try {
@@ -3394,7 +3458,7 @@
         ? Math.abs(candidate.x - centerX) <= TREE_HOUSE_FOOTPRINT_RADIUS && candidate.z + TREE_HOUSE_FOOTPRINT_RADIUS >= bounds.minZ && candidate.z - TREE_HOUSE_FOOTPRINT_RADIUS < bounds.maxZ
         : (axis === 'z'
           ? Math.abs(candidate.z - centerZ) <= TREE_HOUSE_FOOTPRINT_RADIUS && candidate.x + TREE_HOUSE_FOOTPRINT_RADIUS >= bounds.minX && candidate.x - TREE_HOUSE_FOOTPRINT_RADIUS < bounds.maxX
-          : candidate.x >= bounds.minX && candidate.x < bounds.maxX && candidate.z >= bounds.minZ && candidate.z < bounds.maxZ);
+          : candidate.x + TREE_HOUSE_FOOTPRINT_RADIUS >= bounds.minX && candidate.x - TREE_HOUSE_FOOTPRINT_RADIUS < bounds.maxX && candidate.z + TREE_HOUSE_FOOTPRINT_RADIUS >= bounds.minZ && candidate.z - TREE_HOUSE_FOOTPRINT_RADIUS < bounds.maxZ);
       if (!intersects) continue;
       if (axis === 'x') state.world.cavernFallProjectionX = centerX;
       if (axis === 'z') state.world.cavernFallProjectionZ = centerZ;
@@ -3779,13 +3843,11 @@
   }
 
   function isOptimizationChunkNeeded(state, cx, cz) {
-    if (state.worldMeta && state.worldMeta.superOptimization) {
-      const dx = cx - Math.floor(state.player.x / CHUNK_SIZE);
-      const dz = cz - Math.floor(state.player.z / CHUNK_SIZE);
-      const radius = Game.constants3d.CHUNK_OPTIMIZATION_PRELOAD_RADIUS + 1;
-      return dx * dx + dz * dz <= radius * radius || isPendingTeleportColumn(state, cx, cz);
-    }
-    return Game.constants3d.isActiveSimulationPosition3D(state, cx * CHUNK_SIZE, cz * CHUNK_SIZE)
+    const dx = cx - Math.floor(state.player.x / CHUNK_SIZE);
+    const dz = cz - Math.floor(state.player.z / CHUNK_SIZE);
+    const radius = (state.worldMeta && state.worldMeta.superOptimization
+      ? Game.constants3d.CHUNK_OPTIMIZATION_PRELOAD_RADIUS : getChunkRenderDistanceValue(state.worldMeta)) + 4;
+    return dx * dx + dz * dz <= radius * radius || isPreparationDependencyColumn(state, cx, cz)
       || isPendingTeleportColumn(state, cx, cz);
   }
 
@@ -3853,15 +3915,26 @@
     const maxCy = Math.floor(y1 / CHUNK_SIZE);
     const minCz = Math.floor(z0 / CHUNK_SIZE);
     const maxCz = Math.floor(z1 / CHUNK_SIZE);
+    if (world.preparingColumn) {
+      if (!world.structureDependencies) world.structureDependencies = new Map();
+      if (!world.structureDependencies.has(world.preparingColumn)) world.structureDependencies.set(world.preparingColumn, new Set());
+      const dependencies = world.structureDependencies.get(world.preparingColumn);
+      for (let z = minCz; z <= maxCz; z++) for (let x = minCx; x <= maxCx; x++) dependencies.add(columnKey(x, z));
+    }
+    let ready = true;
     for (let cz = minCz; cz <= maxCz; cz += 1) {
       for (let cx = minCx; cx <= maxCx; cx += 1) {
         for (let cy = minCy; cy <= maxCy; cy += 1) {
           if (cx < 0 || cy < 0 || cz < 0 || cx >= counts.x || cy >= counts.y || cz >= counts.z) return false;
-          if (!hasTerrainChunk(state, cx, cy, cz)) return false;
+          if (!hasTerrainChunk(state, cx, cy, cz)) {
+            ready = false;
+            if (world.preparingColumn) queueTerrainChunk3D(state, cx, cy, cz, true);
+          }
         }
       }
     }
-    return true;
+    if (!ready && world.preparingColumn) world.structurePreparationPending = true;
+    return ready;
   }
 
   function queueTerrainChunk3D(state, cx, cy, cz, mandatory = false) {
@@ -3879,6 +3952,13 @@
     loading.queue.push({ cx, cy, cz, key, mandatory });
     loading.queued.add(key);
     return true;
+  }
+
+  function queueStructureColumn3D(state, x, z, minY, maxY) {
+    const w = state.world;
+    x -= w.cavernFallProjectionX || 0; z -= w.cavernFallProjectionZ || 0;
+    const counts = chunkCounts(w);
+    for (let cy = Math.max(0, Math.floor(minY / CHUNK_SIZE)); cy <= Math.min(counts.y - 1, Math.floor(maxY / CHUNK_SIZE)); cy++) queueTerrainChunk3D(state, Math.floor(x / CHUNK_SIZE), cy, Math.floor(z / CHUNK_SIZE), true);
   }
 
   function loadSavedChunkJob(state, job) {
@@ -3978,11 +4058,10 @@
       loading.queue = loading.queue.filter((job) => {
         const dx = job.cx - pcx;
         const dz = job.cz - pcz;
-        const keepRadius = manualDistance || (state.worldMeta && state.worldMeta.superOptimization)
-          ? effectiveRadius + 1
-          : (usingSyncFallback ? effectiveRadius : CHUNK_UNLOAD_DISTANCE);
-        const keep = (dx * dx + dz * dz <= keepRadius * keepRadius || isPendingTeleportColumn(state, job.cx, job.cz))
-          && shouldQueueVerticalChunk(job.cx, job.cy, job.cz);
+        const keepRadius = Math.max(effectiveRadius + 4, usingSyncFallback ? 0 : CHUNK_UNLOAD_DISTANCE);
+        const keep = isPreparationDependencyColumn(state, job.cx, job.cz)
+          || ((dx * dx + dz * dz <= keepRadius * keepRadius || isPendingTeleportColumn(state, job.cx, job.cz))
+          && shouldQueueVerticalChunk(job.cx, job.cy, job.cz));
         if (!keep) loading.queued.delete(job.key);
         return keep;
       });
@@ -4218,13 +4297,18 @@
     const world = state && state.world;
     if (!world || !world.generatedChunks || cx < 0 || cz < 0 || cx >= counts.x || cz >= counts.z) return false;
     const range = decorationChunkRange(state, seed, cx, cz, counts);
+    let ready = true;
     for (let cy = range.minCy; cy <= range.maxCy; cy += 1) {
-      if (!world.generatedChunks.has(chunkKey(cx, cy, cz))) return false;
+      if (!hasTerrainChunk(state, cx, cy, cz)) {
+        ready = false;
+        queueTerrainChunk3D(state, cx, cy, cz, true);
+      }
     }
-    return true;
+    return ready;
   }
 
   function decorationChunkRange(state, seed, cx, cz, counts) {
+    if (state.worldMeta && state.worldMeta.worldType === 'structure') return { minCy: 0, maxCy: 0 };
     const world = state && state.world;
     const dimension = currentDimension(state);
     const axis = dimension === 'overworld' && state.worldMeta && state.worldMeta.easterEgg === 'cavern_fall'
@@ -4258,16 +4342,16 @@
   }
 
   function isSurfaceDecorationReady(state, seed, cx, cz, counts) {
-    if (!isSurfaceColumnGenerated(state, seed, cx, cz, counts)) return false;
+    let ready = isSurfaceColumnGenerated(state, seed, cx, cz, counts);
     for (let dz = -1; dz <= 1; dz += 1) {
       for (let dx = -1; dx <= 1; dx += 1) {
         const nx = cx + dx;
         const nz = cz + dz;
         if (nx < 0 || nz < 0 || nx >= counts.x || nz >= counts.z) continue;
-        if (!isSurfaceColumnGenerated(state, seed, nx, nz, counts)) return false;
+        if (!isSurfaceColumnGenerated(state, seed, nx, nz, counts)) ready = false;
       }
     }
-    return true;
+    return ready;
   }
 
   function isDecorationReady(world, cx, cz, counts) {
@@ -4827,6 +4911,10 @@
   }
 
   function decorateColumn3D(state, seed, cx, cz) {
+    if (state.worldMeta && state.worldMeta.worldType === 'structure') {
+      state.world.decoratedColumns.add(columnKey(cx, cz));
+      return false;
+    }
     const world = state.world;
     const counts = chunkCounts(world);
     const cavernAxis = currentDimension(state) === 'overworld' && state.worldMeta && state.worldMeta.easterEgg === 'cavern_fall'
@@ -4843,6 +4931,9 @@
       maxZ: Math.min(world.d, (cz + 1) * CHUNK_SIZE),
     };
     const villages = VILLAGE_BLOCK_GENERATION_ENABLED ? getVillages3D(state) : [];
+    if (Game.villageRoads3d && world.w > 1 && world.d > 1) getVillageRoadLinks3D(state);
+    if (world.villageRoadJob || world.roadPlanningWorker) return false;
+    const roadColumn = world.villageRoadColumns && world.villageRoadColumns.get(key);
     const treasuries = getTreasuries3D(state);
     const centerX = Math.floor(Game.constants3d.WORLD_W / 2);
     const centerZ = Math.floor(Game.constants3d.WORLD_D / 2);
@@ -4864,8 +4955,8 @@
     });
     const treasuriesInColumn = treasuries.filter((treasury) => treasuryIntersectsBounds(treasury, bounds));
     const hasTreasuryInColumn = treasuriesInColumn.length > 0;
-    if (hasVillageInColumn) {
-      if (!isDecorationReady(world, cx, cz, counts)) return false;
+    if (hasVillageInColumn || roadColumn) {
+      if (!isSurfaceColumnGenerated(state, seed, cx, cz, counts)) return false;
     } else if (hasTreasuryInColumn) {
       if (!treasuriesInColumn.every((treasury) => isTreasuryDecorationReady(world, treasury, cx, cz, counts))) return false;
     } else if (!isSurfaceDecorationReady(state, seed, cx, cz, counts)) {
@@ -4878,6 +4969,9 @@
       if (!world.suppressedDirtyChunks) world.suppressedDirtyChunks = new Set();
       else world.suppressedDirtyChunks.clear();
     }
+    let villageComplete = true;
+    world.preparingColumn = key;
+    world.structurePreparationPending = false;
     try {
       generateBlasterMinerHousesForColumn(state, bounds);
       generateTreeHousesForColumn(state, bounds);
@@ -4892,15 +4986,19 @@
             ? Game.easterEggs3d.getCavernFallSourceCell(state.worldMeta, x, z, currentDimension(state))
             : { x, z };
           const village = VILLAGE_BLOCK_GENERATION_ENABLED ? findVillageForCellInList(villages, source.x, source.z) : null;
-          if (village) {
+          if (village && (!Game.villages3d || (Math.abs(source.x - village.x) <= 50 && Math.abs(source.z - village.z) <= 50) || Game.villages3d.getCell(village, source.x, source.z))) {
             if (cavernAxis === 'x') world.cavernFallProjectionX = centerX;
             if (cavernAxis === 'z') world.cavernFallProjectionZ = centerZ;
             try {
-              decorateVillageCellAt(state, seed, source.x, source.z, village);
+              if (!decorateVillageCellAt(state, seed, source.x, source.z, village)) villageComplete = false;
             } finally {
               delete world.cavernFallProjectionX;
               delete world.cavernFallProjectionZ;
             }
+            continue;
+          }
+          if (roadColumn && Game.villageRoads3d.getRoadCell(state, x, z)) {
+            if (!Game.villageRoads3d.decorateRoadCell(state, x, z)) villageComplete = false;
             continue;
           }
           const offsets = cavernAxis ? [-2, -1, 0, 1, 2] : [0];
@@ -4957,12 +5055,17 @@
       }
       generateBearDecorationsForColumn(state, seed, cx, cz, bounds);
     } finally {
+      villageComplete = villageComplete && !world.structurePreparationPending;
+      delete world.preparingColumn;
+      delete world.structurePreparationPending;
       world.suppressChunkModification -= 1;
       if (hasVillageInColumn || hasTreasuryInColumn) world.suppressChunkDirty -= 1;
     }
 
     generateMobsForColumn(state, seed, cx, cz, bounds);
-    world.decoratedColumns.add(key);
+    if (!world.decorationRetryAfter) world.decorationRetryAfter = new Map();
+    if (villageComplete) { world.decoratedColumns.add(key); world.decorationRetryAfter.delete(key); }
+    else world.decorationRetryAfter.set(key, performance.now() + 500);
     if (hasVillageInColumn || hasTreasuryInColumn) flushSuppressedDirtyChunks(state);
     return true;
   }
@@ -4980,6 +5083,7 @@
   }
 
   function decorateReadyColumnsAround(state, seed, pcx, pcz, radius, budget = CHUNK_DECORATE_BUDGET) {
+    radius += 2; // Include neighboring structure preparation columns.
     const counts = chunkCounts(state.world);
     const world = state.world;
     let decorated = 0;
@@ -5001,6 +5105,7 @@
       if (decorated >= budget) break;
       if (decorated > 0 && performance.now() - startedAt >= timeBudget) break;
       const key = columnKey(item.cx, item.cz);
+      if (world.decorationRetryAfter && world.decorationRetryAfter.get(key) > performance.now()) continue;
       const failures = world.decorationFailedColumns && world.decorationFailedColumns.get(key);
       if (failures && failures >= DECORATION_COLUMN_MAX_FAILURES) continue;
       try {
@@ -5025,7 +5130,22 @@
     return decorated;
   }
 
+  function isPreparationDependencyColumn(state, cx, cz) {
+    const dependencies = state.world.structureDependencies;
+    if (!dependencies || !state.player) return false;
+    const pcx = Math.floor(state.player.x / CHUNK_SIZE), pcz = Math.floor(state.player.z / CHUNK_SIZE);
+    const radius = (state.worldMeta && state.worldMeta.superOptimization
+      ? Game.constants3d.CHUNK_OPTIMIZATION_PRELOAD_RADIUS : getChunkRenderDistanceValue(state.worldMeta)) + 2;
+    const key = columnKey(cx, cz);
+    for (const [owner, columns] of dependencies) {
+      const [x, z] = owner.split(',').map(Number);
+      if ((x - pcx) ** 2 + (z - pcz) ** 2 <= radius * radius && columns.has(key)) return true;
+    }
+    return false;
+  }
+
   function isColumnProtectedFromUnload(state, cx, cz, counts) {
+    if (isPreparationDependencyColumn(state, cx, cz)) return true;
     if (isPendingTeleportColumn(state, cx, cz)) return true;
     const world = state.world;
     const loading = ensureChunkLoading(state);
@@ -5047,6 +5167,18 @@
         world.decoratedColumns.delete(columnKey(cx + dx, cz + dz));
       }
     }
+    // Generated flags describe resident chunk data, not a permanent landmark.
+    const minX = cx * CHUNK_SIZE, minZ = cz * CHUNK_SIZE;
+    const maxX = minX + CHUNK_SIZE, maxZ = minZ + CHUNK_SIZE;
+    for (const house of world.treeHouses || []) {
+      if (house.x + TREE_HOUSE_FOOTPRINT_RADIUS >= minX && house.x - TREE_HOUSE_FOOTPRINT_RADIUS < maxX
+        && house.z + TREE_HOUSE_FOOTPRINT_RADIUS >= minZ && house.z - TREE_HOUSE_FOOTPRINT_RADIUS < maxZ) house.generated = false;
+    }
+    for (const house of world.blasterMinerHouses || []) {
+      const cave = house.cave || { x: house.x + 46, z: house.z + 19 };
+      if (Math.max(house.x + 48, cave.x + 2) >= minX && Math.min(house.x - 8, cave.x - 2) < maxX
+        && Math.max(house.z + 20, cave.z + 2) >= minZ && Math.min(house.z - 8, cave.z - 2) < maxZ) house.generated = false;
+    }
   }
 
   function removeSheepInColumn(state, cx, cz) {
@@ -5060,6 +5192,10 @@
   function unloadDistantChunks3D(state, radius = CHUNK_UNLOAD_DISTANCE, budget = CHUNK_UNLOAD_COLUMN_BUDGET) {
     if (!state || !state.world || !state.player || !state.world.chunks) return 0;
     const world = state.world;
+    // Keep the decoration halo's terrain neighbors until mesh publication.
+    const visibleRadius = state.worldMeta && state.worldMeta.superOptimization
+      ? Game.constants3d.CHUNK_OPTIMIZATION_PRELOAD_RADIUS : getChunkRenderDistanceValue(state.worldMeta);
+    radius = Math.max(radius, visibleRadius + 4);
     const counts = chunkCounts(world);
     const pcx = Math.floor(state.player.x / CHUNK_SIZE);
     const pcz = Math.floor(state.player.z / CHUNK_SIZE);
@@ -5082,6 +5218,9 @@
     for (const column of columns.values()) {
       if (unloadedColumns >= budget) break;
       if (isColumnProtectedFromUnload(state, column.cx, column.cz, counts)) continue;
+      // Keep edited structure columns in memory until their complete export.
+      if (state.worldMeta && state.worldMeta.worldType === 'structure'
+        && column.cy.some(cy => world.modifiedChunks.has(chunkKey(column.cx, cy, column.cz)))) continue;
       clearNearbyDecorationFlags(world, column.cx, column.cz);
       removeSheepInColumn(state, column.cx, column.cz);
       for (let cy = 0; cy < counts.y; cy += 1) {
@@ -5145,10 +5284,8 @@
     generated += processTerrainQueue3D(state, seed);
     perf.terrainMs = performance.now() - t0;
     t0 = performance.now();
-    if (currentDimension(state) !== 'underground') generated += decorateReadyColumnsAround(state, seed, pcx, pcz, effectiveRadius, decorationBudgetForFrame(state));
-    if (currentDimension(state) !== 'underground') generated += ensureBlasterMinerHousesAroundPlayer3D(state);
-    if (currentDimension(state) !== 'underground') generated += ensureTreasuriesAroundPlayer3D(state);
-    if (currentDimension(state) !== 'underground') generated += ensureTreeHousesAroundPlayer3D(state);
+    if (currentDimension(state) !== 'underground' && state.worldMeta.worldType !== 'structure') generated += decorateReadyColumnsAround(state, seed, pcx, pcz, effectiveRadius, decorationBudgetForFrame(state));
+    if (currentDimension(state) !== 'underground' && state.worldMeta.worldType !== 'structure') generated += ensureTreasuriesAroundPlayer3D(state);
     perf.decorateMs = performance.now() - t0;
     t0 = performance.now();
     unloadDistantChunks3D(state, manualDistance || (state.worldMeta && state.worldMeta.superOptimization) ? effectiveRadius + 1 : CHUNK_UNLOAD_DISTANCE);
@@ -5217,6 +5354,7 @@
     state.world.savedChunks = savedChunks;
     if (!state.entities) state.entities = {};
     state.entities.sheep = [];
+    state.entities.villagers = [];
 
     if (hasSavedPlayer) {
       state.player.x = Math.max(0.5, Math.min(world.w - 0.5, savedPlayer.x));
@@ -5238,7 +5376,7 @@
 
     generateChunksAroundPlayerSync3D(state, seed, CHUNK_START_SYNC_RADIUS);
 
-    if (!hasSavedPlayer) {
+    if (!hasSavedPlayer && state.worldMeta.worldType !== 'structure') {
       placeSpawnTent3D(state, Math.floor(state.player.x), Math.floor(state.player.z));
     }
     state.player.vx = 0;
@@ -5251,6 +5389,7 @@
   Game.generation3d = {
     generateWorld3D,
     generateChunk3D,
+    queueStructureColumn3D,
     ensureChunksAroundPlayer3D,
     ensureChunksAroundPoint3D,
     chunksAroundPointReady3D,

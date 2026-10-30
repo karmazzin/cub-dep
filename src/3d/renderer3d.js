@@ -69,6 +69,7 @@
   let sheepMeshes = new Map();
   let petMeshes = new Map();
   let botMeshes = new Map();
+  let villagerMeshes = new Map();
   let movingBlockMeshes = new Map();
   let customTntLabelSprites = new Map();
   let sheepMaterials = null;
@@ -3034,6 +3035,47 @@
     return root;
   }
 
+  function createVillagerMesh(resident) {
+    const root = createBotMesh(resident);
+    root.userData.sleepBody = root.children[0];
+    root.userData.label = root.children.find((child) => child.isSprite && child !== root.userData.health);
+    root.userData.awakeEyes = [];
+    root.userData.sleepEyes = [];
+    const eyeMaterial = mat(0x2b2520);
+    for (const x of [-0.09, 0.09]) {
+      const eye = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.055, 0.012), eyeMaterial);
+      eye.position.set(x, 1.76, 0.196);
+      root.add(eye);
+      root.userData.awakeEyes.push(eye);
+      const lid = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.012, 0.012), eyeMaterial);
+      lid.position.copy(eye.position);
+      lid.visible = false;
+      root.add(lid);
+      root.userData.sleepEyes.push(lid);
+    }
+    const accent = mat(resident.color || 0x7c9b50);
+    const villageAccent = mat(new THREE.Color(resident.villageColor || '#4f9f5f'));
+    const cap = new THREE.Mesh(new THREE.BoxGeometry(0.5, resident.profession === 'guard' ? 0.22 : 0.1, 0.5), accent);
+    cap.position.set(0, 2.02, 0); root.add(cap);
+    const belt = new THREE.Mesh(new THREE.BoxGeometry(0.58, 0.1, 0.3), villageAccent);
+    belt.position.set(0, 0.84, 0); root.add(belt);
+    if (resident.profession === 'crop_farmer' || resident.profession === 'animal_farmer') {
+      const brim = new THREE.Mesh(new THREE.BoxGeometry(0.72, 0.06, 0.64), mat(0xc3a25d));
+      brim.position.set(0, 1.98, 0); root.add(brim);
+    } else if (resident.profession === 'merchant' || resident.profession === 'builder' || resident.profession === 'mason') {
+      const apron = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.64, 0.05), accent);
+      apron.position.set(0, 0.94, 0.17); root.add(apron);
+    } else if (resident.profession === 'elder') {
+      const beard = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.25, 0.1), mat(0xc9c2ac));
+      beard.position.set(0, 1.48, 0.2); root.add(beard);
+    }
+    if (resident.profession === 'guard') {
+      const shield = new THREE.Mesh(new THREE.BoxGeometry(0.35, 0.55, 0.1), accent);
+      shield.position.set(-0.55, 1.04, 0.16); root.add(shield);
+    }
+    return root;
+  }
+
   function disposeBotMeshes() {
     for (const mesh of botMeshes.values()) scene.remove(mesh);
     botMeshes.clear();
@@ -3252,6 +3294,66 @@
       botMeshes.delete(id);
     }
     if (debugInfo) debugInfo.bots = bots.length;
+  }
+
+  function syncVillagerMeshes(state) {
+    if (!scene) return;
+    const bots = state.worldMeta && state.worldMeta.currentDimension !== 'underground' && state.entities && Array.isArray(state.entities.villagers) ? state.entities.villagers : [];
+    const live = new Set();
+    const playerChunk = getPlayerChunk(state.player);
+    const renderDistance = getChunkRenderDistanceValue(state.worldMeta);
+    const now = performance.now() * 0.001;
+    for (const bot of bots) {
+      live.add(bot.id);
+      if (!Game.constants3d.isActiveSimulationPosition3D(state, bot.x, bot.z)) {
+        const distant = villagerMeshes.get(bot.id);
+        if (distant) distant.visible = false;
+        continue;
+      }
+      let mesh = villagerMeshes.get(bot.id);
+      if (!mesh) {
+        mesh = createVillagerMesh(bot);
+        villagerMeshes.set(bot.id, mesh);
+        scene.add(mesh);
+      }
+      const sleeping = bot.sleeping === true && Number.isFinite(bot.bedX) && Number.isFinite(bot.bedY) && Number.isFinite(bot.bedZ);
+      if (sleeping) {
+        // bedY is the pillow top; yaw zero puts the feet toward positive Z.
+        const yaw = Number.isFinite(bot.sleepYaw) ? bot.sleepYaw : 0;
+        mesh.rotation.set(-Math.PI * 0.5, yaw, 0, 'YXZ');
+        mesh.position.set(bot.bedX + Math.sin(yaw) * 1.72, bot.bedY + 0.19, bot.bedZ + Math.cos(yaw) * 1.72);
+      } else {
+        mesh.position.set(bot.x, bot.y, bot.z);
+        mesh.rotation.set(0, -(bot.yaw || 0) + Math.PI * 0.5, 0, 'YXZ');
+      }
+      mesh.userData.sleepBody.scale.z = sleeping ? 1 + Math.sin(now * 1.8 + (bot.id || '').length) * 0.018 : 1;
+      for (const eye of mesh.userData.awakeEyes) eye.visible = !sleeping;
+      for (const eye of mesh.userData.sleepEyes) eye.visible = sleeping;
+      if (mesh.userData.label) mesh.userData.label.visible = !sleeping;
+      const speed = Math.hypot(bot.vx || 0, bot.vz || 0);
+      const swing = sleeping ? 0 : Math.sin(now * 8.5 + (bot.id || '').length) * (bot.working ? 0.3 : Math.min(0.65, speed * 0.22));
+      if (mesh.userData.armL) mesh.userData.armL.rotation.x = swing;
+      if (mesh.userData.armR) mesh.userData.armR.rotation.x = -swing;
+      if (mesh.userData.legL) mesh.userData.legL.rotation.x = bot.working ? 0 : -swing;
+      if (mesh.userData.legR) mesh.userData.legR.rotation.x = bot.working ? 0 : swing;
+      if (mesh.userData.held) {
+        mesh.userData.held.visible = !sleeping;
+        mesh.userData.held.rotation.x = -Math.abs(swing) * 0.8;
+      }
+      updateBotHealthSprite(mesh.userData.health, bot, false);
+      const cx = Math.floor(bot.x / CHUNK_SIZE);
+      const cz = Math.floor(bot.z / CHUNK_SIZE);
+      const dx = cx - playerChunk.cx;
+      const dz = cz - playerChunk.cz;
+      mesh.visible = dx * dx + dz * dz <= renderDistance * renderDistance;
+    }
+    for (const [id, mesh] of villagerMeshes) {
+      if (live.has(id)) continue;
+      scene.remove(mesh);
+      disposeObject3D(mesh);
+      villagerMeshes.delete(id);
+    }
+    if (debugInfo) debugInfo.villagers = bots.length;
   }
 
   function syncMovingBlockMeshes(state) {
@@ -3549,6 +3651,8 @@
     nearMeshKey = '';
     disposeSheepMeshes();
     disposeBotMeshes();
+    for (const mesh of villagerMeshes.values()) { scene.remove(mesh); disposeObject3D(mesh); }
+    villagerMeshes.clear();
     disposePetMeshes();
     applyShaderProfile(state);
     disposePlayerModel();
@@ -3785,6 +3889,7 @@
     syncSheepMeshes(state);
     syncPetMeshes(state);
     syncBotMeshes(state);
+    syncVillagerMeshes(state);
     syncMovingBlockMeshes(state);
     updateCustomTntLabels(state);
     if (debugInfo) {
