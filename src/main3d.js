@@ -1078,6 +1078,7 @@
         <h1 class="menu-title">${isPause ? 'Пауза' : (creatingBotWorld ? 'Играть с ботами' : 'Создание мира')}</h1>
         <p class="menu-subtitle">${subtitle}</p>
         ${fields}
+        ${creatingWorld ? '<label class="menu-field"><span>Промокод</span><input name="promoCode" maxlength="80" placeholder="Необязательно" autocomplete="off" /><span id="promoCodeError" role="alert"></span></label>' : ''}
         <div class="menu-actions">
           ${primary}
           ${isPause && state && state.worldMeta.worldType === 'structure' ? '<button class="menu-btn" type="button" data-action="save-structure">Сохранить изменения</button>' : ''}
@@ -1353,7 +1354,7 @@
     return saved;
   }
 
-  async function startWorldFromMeta(meta) {
+  async function startWorldFromMeta(meta, promo = null) {
     lastAutosaveAt = Date.now();
     autosaveBaseWorldId = meta && meta.id === AUTOSAVE_WORLD_ID ? AUTOSAVE_WORLD_ID : '';
     const normalizedMeta = meta ? { ...meta } : {};
@@ -1389,23 +1390,51 @@
       setScreen('menu');
       return;
     }
+    Game.promoCodes3d.apply(promo, state);
     Game.renderer3d.resize(canvas3d, overlay);
     Game.renderer3d.setWorld(state);
     input.resetMovement();
     setScreen('playing');
+    return true;
   }
 
+  let creatingPromoWorld = false;
   async function startWorld(form) {
-    renderWorldCreationStatus(form && form.spawnBiome);
-    await waitForNextFrame();
-    const resolvedSeed = await resolveSeedForSpawnBiome(form || {});
-    const meta = createWorldMeta({
-      ...(form || {}),
-      seed: resolvedSeed.seed,
-      spawnBiomeSeedSearch: resolvedSeed.usedSearch,
-      botsEnabled: form && form.botsEnabled === true,
-    });
-    await startWorldFromMeta(meta);
+    if (creatingPromoWorld) return;
+    const result = Game.promoCodes3d.resolve(form && form.promoCode);
+    const showError = (message) => {
+      const output = document.getElementById('promoCodeError');
+      if (output) output.textContent = message;
+    };
+    if (result.error) { showError(result.error); return; }
+    const promo = result.promo;
+    let reserved = false;
+    let started = false;
+    creatingPromoWorld = true;
+    try {
+      Game.promoCodes3d.reserve(promo);
+      reserved = true;
+      renderWorldCreationStatus(form && form.spawnBiome);
+      await waitForNextFrame();
+      const resolvedSeed = await resolveSeedForSpawnBiome(form || {});
+      const meta = createWorldMeta({
+        ...(form || {}),
+        seed: resolvedSeed.seed,
+        spawnBiomeSeedSearch: resolvedSeed.usedSearch,
+        botsEnabled: form && form.botsEnabled === true,
+      });
+      Game.promoCodes3d.prepare(promo, meta);
+      started = await startWorldFromMeta(meta, promo) === true;
+    } catch (error) {
+      setScreen('menu');
+      renderUnifiedMenu('start', form && form.botsEnabled ? 'bot-world' : 'world-create');
+      showError(error.message || 'Не удалось создать мир.');
+    } finally {
+      if (reserved && !started) {
+        try { Game.promoCodes3d.release(promo); } catch (error) { console.error(error); }
+      }
+      creatingPromoWorld = false;
+    }
   }
 
   async function startEducationWorld(countryId, grade, subjectId, lesson) {
@@ -3048,6 +3077,7 @@
     event.preventDefault();
     const data = new FormData(event.target);
     startWorld({
+      promoCode: data.get('promoCode') || '',
       name: data.get('name') || '',
       seed: data.get('seed') || '',
       mode: data.get('mode') || 'survival',
