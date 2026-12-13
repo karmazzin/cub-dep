@@ -1233,25 +1233,19 @@
 
   async function saveAllDimensionChunks(targetWorldId, options = {}) {
     if (!state || !state.worldMeta || !Game.generation3d || !Game.generation3d.saveModifiedChunks3D) return 0;
-    const originalWorld = state.world;
-    const originalDimension = currentDimension();
-    const worlds = state.dimensionWorlds || {};
-    worlds[originalDimension] = originalWorld;
+    // Saving must not expose another dimension to the running game across awaits.
+    const sourceState = state;
+    const sourceMeta = { ...sourceState.worldMeta };
+    const worlds = { ...sourceState.dimensionWorlds, [currentDimension()]: sourceState.world };
     let saved = 0;
-    for (const dimension of Object.keys(worlds)) {
-      state.world = worlds[dimension];
-      state.worldMeta.currentDimension = dimension;
-      if (state.world) {
-        state.world.dimension = dimension;
-        state.world.worldMeta = state.worldMeta;
-      }
-      saved += await Game.generation3d.saveModifiedChunks3D(state, targetWorldId, options);
-    }
-    state.world = originalWorld;
-    state.worldMeta.currentDimension = originalDimension;
-    if (state.world) {
-      state.world.dimension = originalDimension;
-      state.world.worldMeta = state.worldMeta;
+    for (const [dimension, world] of Object.entries(worlds)) {
+      if (!world) continue;
+      const saveState = {
+        ...sourceState,
+        world,
+        worldMeta: { ...sourceMeta, currentDimension: dimension },
+      };
+      saved += await Game.generation3d.saveModifiedChunks3D(saveState, targetWorldId, options);
     }
     return saved;
   }
